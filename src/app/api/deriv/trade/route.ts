@@ -4,6 +4,13 @@ import { cookies } from 'next/headers';
 
 export async function POST(request: Request) {
   try {
+    let payload: any;
+    try {
+      payload = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid trade request payload' }, { status: 400 });
+    }
+
     const { 
       account_id, 
       is_virtual, 
@@ -14,7 +21,11 @@ export async function POST(request: Request) {
       currency = 'USD',
       duration = 1, 
       duration_unit = 't' 
-    } = await request.json();
+    } = payload || {};
+
+    if (!account_id || !contract_type || !symbol || !(parseFloat(String(stake)) > 0)) {
+      return NextResponse.json({ error: 'Missing or invalid trade parameters' }, { status: 400 });
+    }
 
     // SECURE PAT RETRIEVAL FROM SERVER COOKIES OR BEARER FALLBACK
     const cookieStore = await cookies();
@@ -58,6 +69,7 @@ export async function POST(request: Request) {
 
     const response = await fetch(endpoint, {
       method: 'POST',
+      signal: AbortSignal.timeout(15000),
       headers: {
         'Content-Type': 'application/json',
         'Deriv-App-ID': DERIV_APP_ID

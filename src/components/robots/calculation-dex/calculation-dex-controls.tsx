@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Calculator, Play, Loader2, Binary, Layers, Target, Microscope, Hash, TrendingUp, Square, Zap, History, ShieldAlert, Ghost } from 'lucide-react';
+import { Calculator, Play, Loader2, Binary, Layers, Target, Microscope, Hash, TrendingUp, Square, Zap, History, ShieldAlert, Ghost, ArrowLeftRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export function CalculationDexControls() {
@@ -93,7 +93,10 @@ export function CalculationDexControls() {
                 </div>
                 <Switch 
                   checked={executionSettings.isLossHookEnabled} 
-                  onCheckedChange={(val) => setExecutionSettings({ isLossHookEnabled: val })}
+                  onCheckedChange={(val) => setExecutionSettings({
+                    isLossHookEnabled: val,
+                    ...(val ? { isVirtualShiftsEnabled: false } : {})
+                  })}
                   disabled={isMonitoringDex}
                 />
               </div>
@@ -114,6 +117,59 @@ export function CalculationDexControls() {
                   />
                   <p className="text-[7px] text-muted-foreground uppercase italic leading-tight">
                     System will switch to REAL after {executionSettings.lossHook} virtual losses. Returns to Virtual on REAL win.
+                  </p>
+                </div>
+              )}
+           </div>
+        </div>
+
+        {/* Step 3.5: Virtual Shifts Protocol */}
+        <div className="space-y-4 border-t border-white/5 pt-4">
+           <Label className="text-[10px] font-black uppercase text-primary flex items-center gap-1.5 tracking-wider">
+             <ArrowLeftRight className="w-3.5 h-3.5" /> Virtual Shifts
+           </Label>
+           <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-bold uppercase text-foreground">Enable Virtual Shifts</span>
+                  <p className="text-[8px] text-muted-foreground uppercase italic leading-none mt-1">Shift to Virtual after consecutive real losses; return on virtual win</p>
+                </div>
+                <Switch 
+                  checked={executionSettings.isVirtualShiftsEnabled ?? false} 
+                  onCheckedChange={(val) => setExecutionSettings({
+                    isVirtualShiftsEnabled: val,
+                    ...(val ? { isLossHookEnabled: false } : {})
+                  })}
+                  disabled={isMonitoringDex}
+                />
+              </div>
+
+              {executionSettings.isVirtualShiftsEnabled && (
+                <div className="space-y-2 animate-in slide-in-from-top-2 duration-300">
+                  <Label className="text-[9px] font-bold uppercase text-muted-foreground flex items-center gap-1.5">
+                    Consecutive Real Losses Before Shift
+                  </Label>
+                  <Input 
+                    type="number" 
+                    min="1"
+                    className="h-11 font-code font-black text-lg bg-background border-primary/20" 
+                    value={executionSettings.virtualShifts ?? '2'} 
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw === '') {
+                        setExecutionSettings({ virtualShifts: '' });
+                        return;
+                      }
+                      const num = parseInt(raw, 10);
+                      if (!Number.isNaN(num)) {
+                        setExecutionSettings({ virtualShifts: String(Math.max(1, num)) });
+                      }
+                    }} 
+                    disabled={isMonitoringDex}
+                    placeholder="e.g. 2"
+                  />
+                  <p className="text-[7px] text-muted-foreground uppercase italic leading-tight">
+                    After {Math.max(1, parseInt(executionSettings.virtualShifts || '2', 10) || 2)} consecutive real losses, system shifts to virtual (no martingale) until 1 virtual win, then resumes real account at the paused martingale level.
                   </p>
                 </div>
               )}

@@ -120,6 +120,8 @@ export type ExecutionSettings = {
   lossHook: string;
   isVirtualHookEnabled: boolean;
   isLossHookEnabled: boolean;
+  isVirtualShiftsEnabled: boolean;
+  virtualShifts: string;
   tradeOver: boolean;
   tradeUnder: boolean;
   consecutiveCount: string;

@@ -21,7 +21,7 @@ const DEFAULT_STRATEGY_PARAMS: StrategyParams = {
 };
 
 const DEFAULT_EXECUTION_SETTINGS: ExecutionSettings = {
-  stake: '0.35', ticks: '1', martingale: '2.1', takeProfit: '15', stopLoss: '30', maxMartingale: '10', virtualHook: '1', lossHook: '1', isVirtualHookEnabled: false, isLossHookEnabled: false, tradeOver: true, tradeUnder: true, consecutiveCount: '1', delayTicks: '0', virtualLoss: '0', tickSample: '100', digitsToAnalyze: '1', singleMartingale: false, isHedgeAdd_upEnabled: false, isAddUpEnabled: false, isAddUpBothEnabled: false, isPartialAddUpEnabled: false, addUpSteps: '4', addUpPercentage: '50', isDivideMartingaleEnabled: false, isStepMartingaleEnabled: false, divideMartingaleSteps: '2', entryDigits: '', continuityDiffThreshold: '0', isAutoMartingaleEnabled: false, isHunterCountEnabled: false, hunterCount: '3', isRecoveryDigitEnabled: false, overRecoveryBarrier: '4', underRecoveryBarrier: '5', isRecoveryBarrierEnabled: false, recoveryBarrierDirection: 'over', recoveryBarrierValue: '4'
+  stake: '0.35', ticks: '1', martingale: '2.1', takeProfit: '15', stopLoss: '30', maxMartingale: '10', virtualHook: '1', lossHook: '1', isVirtualHookEnabled: false, isLossHookEnabled: false, isVirtualShiftsEnabled: false, virtualShifts: '2', tradeOver: true, tradeUnder: true, consecutiveCount: '1', delayTicks: '0', virtualLoss: '0', tickSample: '100', digitsToAnalyze: '1', singleMartingale: false, isHedgeAdd_upEnabled: false, isAddUpEnabled: false, isAddUpBothEnabled: false, isPartialAddUpEnabled: false, addUpSteps: '4', addUpPercentage: '50', isDivideMartingaleEnabled: false, isStepMartingaleEnabled: false, divideMartingaleSteps: '2', entryDigits: '', continuityDiffThreshold: '0', isAutoMartingaleEnabled: false, isHunterCountEnabled: false, hunterCount: '3', isRecoveryDigitEnabled: false, overRecoveryBarrier: '4', underRecoveryBarrier: '5', isRecoveryBarrierEnabled: false, recoveryBarrierDirection: 'over', recoveryBarrierValue: '4'
 };
 
 const DEFAULT_SESSION_PROTOCOL: SessionProtocolSettings = {
@@ -61,6 +61,10 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const [consecutiveVirtualLosses, setConsecutiveVirtualLosses] = useState(0);
   const [isHuntingInReal, setIsHuntingInReal] = useState(false);
 
+  // Virtual Shifts State Node (Calculation Dex)
+  const [consecutiveRealLosses, setConsecutiveRealLosses] = useState(0);
+  const [isVirtualShifted, setIsVirtualShifted] = useState(false);
+
   const ws = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const settingsRef = useRef(executionSettings);
@@ -68,9 +72,34 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const pendingTradesRef = useRef<TradeHistoryItem[]>([]);
   const patRef = useRef<string | null>(null);
   const selectedSymbolRef = useRef(selectedSymbol);
+  const activeRobotIdRef = useRef(activeRobotId);
+  const consecutiveRealLossesRef = useRef(0);
+  const isVirtualShiftedRef = useRef(false);
   const balanceRef = useRef(authState.balance || 0);
   const lastDigitMatchEpochRef = useRef<string | number | null>(null);
   const lastAiTradeEpochRef = useRef<string | number | null>(null);
+  const lastDexEpochRef = useRef<string | number | null>(null);
+  const lastMagicBoxEpochRef = useRef<string | number | null>(null);
+  const isUnloadingRef = useRef(false);
+  const activeTradeControllersRef = useRef<Set<AbortController>>(new Set());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const markUnloading = () => {
+      isUnloadingRef.current = true;
+      activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
+      activeTradeControllersRef.current.clear();
+    };
+    window.addEventListener('beforeunload', markUnloading);
+    window.addEventListener('pagehide', markUnloading);
+    return () => {
+      isUnloadingRef.current = true;
+      activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
+      activeTradeControllersRef.current.clear();
+      window.removeEventListener('beforeunload', markUnloading);
+      window.removeEventListener('pagehide', markUnloading);
+    };
+  }, []);
 
   const getSessionToken = useCallback(() => {
     if (patRef.current) return patRef.current;
@@ -125,6 +154,9 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const switchAccount = useCallback(async (index: number) => {
     const acc = authState.accounts[index];
     if (acc) {
+      isUnloadingRef.current = true;
+      activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
+      activeTradeControllersRef.current.clear();
       const nextAuth: AuthState = {
         ...authState,
         activeAccountIndex: index,
@@ -160,6 +192,19 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     selectedSymbolRef.current = selectedSymbol;
   }, [selectedSymbol]);
+
+  useEffect(() => {
+    activeRobotIdRef.current = activeRobotId;
+  }, [activeRobotId]);
+
+  useEffect(() => {
+    if (!executionSettings.isVirtualShiftsEnabled) {
+      consecutiveRealLossesRef.current = 0;
+      isVirtualShiftedRef.current = false;
+      setConsecutiveRealLosses(0);
+      setIsVirtualShifted(false);
+    }
+  }, [executionSettings.isVirtualShiftsEnabled]);
 
   useEffect(() => {
     balanceRef.current = authState.balance || 0;
@@ -225,6 +270,42 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
               const next = prev + 1;
               return maxM > 0 && next > maxM ? 0 : next;
             });
+          }
+        }
+      } else if (activeRobotIdRef.current === 'calculation_dex' && settingsRef.current.isVirtualShiftsEnabled) {
+        // VIRTUAL SHIFTS LOGIC (Calculation Dex)
+        if (lastTrade.is_virtual_trade) {
+          // Stay in virtual until 1 win; real martingale stays paused and no martingale applies in virtual
+          if (won) {
+            isVirtualShiftedRef.current = false;
+            setIsVirtualShifted(false);
+            consecutiveRealLossesRef.current = 0;
+            setConsecutiveRealLosses(0);
+          }
+        } else {
+          // Real account trade settled
+          if (won) {
+            setCurrentMartingaleLevel(0);
+            consecutiveRealLossesRef.current = 0;
+            setConsecutiveRealLosses(0);
+            isVirtualShiftedRef.current = false;
+            setIsVirtualShifted(false);
+          } else {
+            setCurrentMartingaleLevel(prev => {
+              const next = prev + 1;
+              return maxM > 0 && next > maxM ? 0 : next;
+            });
+            const threshold = Math.max(1, parseInt(settingsRef.current.virtualShifts || '2', 10) || 2);
+            const nextLosses = consecutiveRealLossesRef.current + 1;
+            if (nextLosses >= threshold) {
+              consecutiveRealLossesRef.current = 0;
+              setConsecutiveRealLosses(0);
+              isVirtualShiftedRef.current = true;
+              setIsVirtualShifted(true);
+            } else {
+              consecutiveRealLossesRef.current = nextLosses;
+              setConsecutiveRealLosses(nextLosses);
+            }
           }
         }
       } else {
@@ -503,14 +584,21 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     if (!Number.isFinite(baseStake) || baseStake <= 0) return null;
     let stake = baseStake;
 
-    // Use Virtual Execution Logic for Calculation Dex if Hook enabled
-    const useVirtual = settingsRef.current.isLossHookEnabled && !isHuntingInReal;
+    // Virtual execution logic for Virtual Hook or Calculation Dex Virtual Shifts
+    const useVirtualHook = settingsRef.current.isLossHookEnabled && !isHuntingInReal;
+    const useVirtualShift =
+      activeRobotIdRef.current === 'calculation_dex' &&
+      settingsRef.current.isVirtualShiftsEnabled &&
+      (isVirtualShifted || isVirtualShiftedRef.current);
+    const useVirtual = useVirtualHook || useVirtualShift;
 
     if (!useVirtual && currentMartingaleLevel > 0) {
       if (executionSettings.isAutoMartingaleEnabled) {
-        const currentStreak = historyRef.current.slice(0, currentMartingaleLevel);
-        const totalRealLoss = currentStreak.reduce((acc, t) => acc + (t.is_virtual_trade ? 0 : Math.abs(t.stake)), 0);
-        stake = totalRealLoss / 0.86;
+        const realSettledStreak = historyRef.current
+          .filter(t => !t.is_virtual_trade && t.status !== 'open')
+          .slice(0, currentMartingaleLevel);
+        const totalRealLoss = realSettledStreak.reduce((acc, t) => acc + Math.abs(t.stake), 0);
+        stake = totalRealLoss > 0 ? totalRealLoss / 0.86 : baseStake;
       } else {
         stake = baseStake * Math.pow(parseFloat(executionSettings.martingale), currentMartingaleLevel);
       }
@@ -536,28 +624,68 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     }
 
     const account = authState.accounts[authState.activeAccountIndex];
-    if (!account) return null;
+    if (!account || isUnloadingRef.current) return null;
+
+    const payload = JSON.stringify({
+      account_id: account.account_id,
+      is_virtual: account.is_virtual,
+      contract_type: `DIGIT${params.type.toUpperCase()}`,
+      symbol: selectedSymbol,
+      stake: stake.toFixed(2),
+      barrier: params.barrier,
+      currency: authState.currency || account.currency || 'USD'
+    });
+
+    const executeTradeFetch = async () => {
+      const sessionToken = getSessionToken();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      activeTradeControllersRef.current.add(controller);
+
+      try {
+        return await fetch('/api/deriv/trade', {
+          method: 'POST',
+          credentials: 'same-origin',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {})
+          },
+          body: payload
+        });
+      } finally {
+        clearTimeout(timeoutId);
+        activeTradeControllersRef.current.delete(controller);
+      }
+    };
 
     try {
-      const sessionToken = getSessionToken();
-      const res = await fetch('/api/deriv/trade', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {})
-        },
-        body: JSON.stringify({
-          account_id: account.account_id,
-          is_virtual: account.is_virtual,
-          contract_type: `DIGIT${params.type.toUpperCase()}`,
-          symbol: selectedSymbol,
-          stake: stake.toFixed(2),
-          barrier: params.barrier,
-          currency: authState.currency || account.currency || 'USD'
-        })
-      });
+      let res: Response;
+      try {
+        res = await executeTradeFetch();
+      } catch (firstErr: any) {
+        if (isUnloadingRef.current || firstErr?.name === 'AbortError') {
+          return null;
+        }
+        // Single quick retry for transient connection/dev-server glitches
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        if (isUnloadingRef.current) return null;
+        res = await executeTradeFetch();
+      }
 
-      const result = await res.json();
+      if (res.status === 401) {
+        patRef.current = null;
+        sessionStorage.removeItem('deriv_pat_session');
+        localStorage.removeItem('deriv_auth');
+        setIsMonitoring(false);
+        setIsMonitoringDex(false);
+        setAuthState({ isLoggedIn: false, isAdmin: false, accounts: [], activeAccountIndex: 0 });
+        setIsConnected(false);
+        toast({ variant: "destructive", title: "Session Expired", description: "Please authorize your Deriv token again." });
+        return null;
+      }
+
+      const result = await res.json().catch(() => ({ ok: false, error: res.statusText || `HTTP ${res.status}` }));
       if (result.ok) {
         const newItem: TradeHistoryItem = {
           id: `trade-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
@@ -579,17 +707,31 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         throw new Error(result.error || 'Execution Denied');
       }
     } catch (err: any) {
+      if (isUnloadingRef.current || err?.name === 'AbortError') {
+        return null;
+      }
       console.error('Deriv placeTrade error:', err);
-      toast({ variant: "destructive", title: "Execution Fault", description: err.message });
+      const description = err?.message === 'Failed to fetch'
+        ? 'Network request failed while placing trade. Check your connection or refresh.'
+        : (err?.message || 'Trade execution failed');
+      toast({ variant: "destructive", title: "Execution Fault", description });
       return null;
     }
-  }, [executionSettings.stake, executionSettings.martingale, executionSettings.isAutoMartingaleEnabled, currentMartingaleLevel, authState.accounts, authState.activeAccountIndex, authState.currency, selectedSymbol, currentTicks, isHuntingInReal, getSessionToken]);
+  }, [executionSettings.stake, executionSettings.martingale, executionSettings.isAutoMartingaleEnabled, currentMartingaleLevel, authState.accounts, authState.activeAccountIndex, authState.currency, selectedSymbol, currentTicks, isHuntingInReal, isVirtualShifted, getSessionToken]);
 
   useEffect(() => {
-    if (!isMonitoringDex || !historicalAnalysis || historicalAnalysis.discoveredPatterns.length === 0 || isAutoTrading || pendingTradesRef.current.length > 0) return;
+    if (!isMonitoringDex) {
+      lastDexEpochRef.current = null;
+      return;
+    }
+    if (!historicalAnalysis || historicalAnalysis.discoveredPatterns.length === 0 || isAutoTrading || pendingTradesRef.current.length > 0) return;
     const bestPattern = historicalAnalysis.discoveredPatterns[0];
     const len = bestPattern.sequence.length;
     if (currentTicks.length < len) return;
+
+    const latestTick = currentTicks[0];
+    const tickKey = latestTick.id || latestTick.epoch;
+    if (lastDexEpochRef.current === tickKey) return;
 
     const samples = currentTicks.slice(0, len).reverse();
     const mode = strategyParams.dexAnalysisMode;
@@ -617,6 +759,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         tradeBarrier = parseInt(outcome.split(' ')[1]);
       }
 
+      lastDexEpochRef.current = tickKey;
       setIsAutoTrading(true);
       placeTrade({ type, barrier: tradeBarrier }).then(t => {
         if (t) pendingTradesRef.current = [t];
@@ -699,6 +842,9 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = useCallback(() => {
+    isUnloadingRef.current = true;
+    activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
+    activeTradeControllersRef.current.clear();
     patRef.current = null;
     sessionStorage.removeItem('deriv_pat_session');
     fetch('/api/deriv/login', { method: 'DELETE' }).catch((err) => {
@@ -805,12 +951,12 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             if (savedPrefs.strategyType) setStrategyType(savedPrefs.strategyType);
             if (typeof savedPrefs.isBotEnabled === 'boolean') setIsBotEnabled(savedPrefs.isBotEnabled);
             if (typeof savedPrefs.isHunterEnabled === 'boolean') setIsHunterEnabled(savedPrefs.isHunterEnabled);
-            if (savedPrefs.strategyParams) setStrategyParams(savedPrefs.strategyParams);
-            if (savedPrefs.executionSettings) setExecutionSettings(savedPrefs.executionSettings);
+            if (savedPrefs.strategyParams) setStrategyParams({ ...DEFAULT_STRATEGY_PARAMS, ...savedPrefs.strategyParams });
+            if (savedPrefs.executionSettings) setExecutionSettings({ ...DEFAULT_EXECUTION_SETTINGS, ...savedPrefs.executionSettings });
           }
 
-          if (savedStrategy && !savedPrefs?.strategyParams) setStrategyParams(JSON.parse(savedStrategy));
-          if (savedExec && !savedPrefs?.executionSettings) setExecutionSettings(JSON.parse(savedExec));
+          if (savedStrategy && !savedPrefs?.strategyParams) setStrategyParams({ ...DEFAULT_STRATEGY_PARAMS, ...JSON.parse(savedStrategy) });
+          if (savedExec && !savedPrefs?.executionSettings) setExecutionSettings({ ...DEFAULT_EXECUTION_SETTINGS, ...JSON.parse(savedExec) });
         }
 
         if (savedAuth) {
@@ -916,6 +1062,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     if (!isMonitoring) {
       lastDigitMatchEpochRef.current = null;
       lastAiTradeEpochRef.current = null;
+      lastMagicBoxEpochRef.current = null;
     }
   }, [isMonitoring]);
 
@@ -1038,19 +1185,24 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   useEffect(() => {
-    if (isMonitoring && activeRobotId === 'magic_box' && magicSignal && !isAutoTrading && pendingTradesRef.current.length === 0) {
-      const barrier = magicSignal.type === 'over' ? parseInt(strategyParams.overBarrier) : 
-                      magicSignal.type === 'under' ? parseInt(strategyParams.underBarrier) : undefined;
-      setIsAutoTrading(true);
-      placeTrade({ type: magicSignal.type, barrier }).then(trade => {
-        if (trade) pendingTradesRef.current = [trade];
-        else setIsAutoTrading(false);
-      }).catch(err => {
-        console.error('Magic Box auto-trade error:', err);
-        setIsAutoTrading(false);
-      });
-    }
-  }, [magicSignal, isMonitoring, activeRobotId, isAutoTrading, strategyParams.overBarrier, strategyParams.underBarrier, placeTrade]);
+    if (!isMonitoring || activeRobotId !== 'magic_box' || !magicSignal || isAutoTrading || pendingTradesRef.current.length > 0) return;
+    if (currentTicks.length === 0) return;
+    const latestTick = currentTicks[0];
+    const tickKey = latestTick.id || latestTick.epoch;
+    if (lastMagicBoxEpochRef.current === tickKey) return;
+
+    const barrier = magicSignal.type === 'over' ? parseInt(strategyParams.overBarrier) : 
+                    magicSignal.type === 'under' ? parseInt(strategyParams.underBarrier) : undefined;
+    lastMagicBoxEpochRef.current = tickKey;
+    setIsAutoTrading(true);
+    placeTrade({ type: magicSignal.type, barrier }).then(trade => {
+      if (trade) pendingTradesRef.current = [trade];
+      else setIsAutoTrading(false);
+    }).catch(err => {
+      console.error('Magic Box auto-trade error:', err);
+      setIsAutoTrading(false);
+    });
+  }, [magicSignal, isMonitoring, activeRobotId, isAutoTrading, currentTicks, strategyParams.overBarrier, strategyParams.underBarrier, placeTrade]);
 
   return (
     <DerivContext.Provider value={{ 
@@ -1082,10 +1234,14 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       isWaitingForSignal: !magicSignal, activeRobotId, 
       setActiveRobotId, 
       matchedDigits, protocolStatus: {
-        message: executionSettings.isLossHookEnabled 
+        message: executionSettings.isLossHookEnabled
           ? (isHuntingInReal ? `REAL NODE ACTIVE (RECOVERY LVL ${currentMartingaleLevel})` : `VIRTUAL NODE: ${consecutiveVirtualLosses}/${executionSettings.lossHook} LOSSES`)
-          : (currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'BASE STRIKE ACTIVE'),
-      }, 
+          : (activeRobotId === 'calculation_dex' && executionSettings.isVirtualShiftsEnabled)
+            ? (isVirtualShifted
+                ? `VIRTUAL SHIFT ACTIVE (MTG LVL ${currentMartingaleLevel} PAUSED)`
+                : `REAL ACCOUNT · ${consecutiveRealLosses}/${Math.max(1, parseInt(executionSettings.virtualShifts || '2', 10) || 2)} LOSSES TO SHIFT · LVL ${currentMartingaleLevel}`)
+            : (currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'BASE STRIKE ACTIVE'),
+      },
       isConnected, isReconnecting: false, networkGlitch: false, aiGaps, refreshCountdown: null,
       isAnalyzingDex, historicalAnalysis,
       isMonitoringDex,
@@ -1093,6 +1249,10 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         if (val) {
           setConsecutiveVirtualLosses(0);
           setIsHuntingInReal(false);
+          consecutiveRealLossesRef.current = 0;
+          setConsecutiveRealLosses(0);
+          isVirtualShiftedRef.current = false;
+          setIsVirtualShifted(false);
         }
         setIsMonitoringDex(val);
       },
