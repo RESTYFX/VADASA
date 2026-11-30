@@ -30,7 +30,7 @@ const ROBOTS: { id: RobotId; name: string; icon: any; description: string }[] = 
 ];
 
 export function SidebarNav() {
-  const { activeRobotId, setActiveRobotId, isConnected, logout } = useDeriv();
+  const { activeRobotId, setActiveRobotId, isConnected, networkGlitch, networkStrength, networkLatencyMs, logout } = useDeriv();
   const [isStrategyListOpen, setIsStrategyListOpen] = useState(false);
 
   return (
@@ -127,16 +127,19 @@ export function SidebarNav() {
       <SidebarFooter className="p-4 border-t border-white/5 group-data-[collapsible=icon]:hidden">
         <div className="bg-white/5 p-3 rounded-xl border border-white/10 space-y-2">
            <div className="flex items-center justify-between">
-              <span className="text-[9px] font-bold text-muted-foreground uppercase">Network Status</span>
-              <div className={cn(
-                "w-1.5 h-1.5 rounded-full animate-pulse",
-                isConnected ? "bg-green-500" : "bg-red-500"
-              )} />
+              <span className="text-[9px] font-bold text-muted-foreground uppercase">Network Strength</span>
+              <span className={cn(
+                "text-[10px] font-code font-black tabular-nums",
+                !isConnected ? "text-red-400" : networkGlitch ? "text-amber-400" : "text-green-400"
+              )}>
+                {!isConnected ? '0%' : `${networkStrength}%`}
+                {isConnected && networkLatencyMs !== null ? ` · ${networkLatencyMs}ms` : ''}
+              </span>
            </div>
            <div className="flex items-center gap-2">
-              <div className={cn("w-2 h-2 rounded-full", isConnected ? "bg-primary" : "bg-red-500")} />
-              <span className="text-[10px] font-bold uppercase tracking-tight">
-                {isConnected ? 'Secured AES-256' : 'Syncing Protocol...'}
+              <div className={cn("w-2 h-2 rounded-full animate-pulse", !isConnected ? "bg-red-500" : networkGlitch ? "bg-amber-400" : "bg-green-500")} />
+              <span className={cn("text-[10px] font-bold uppercase tracking-tight", !isConnected ? "text-red-400" : networkGlitch ? "text-amber-400" : "text-foreground")}>
+                {!isConnected ? 'WebSocket Disconnected' : networkGlitch ? 'Network Glitch' : 'WebSocket Connected'}
               </span>
            </div>
         </div>

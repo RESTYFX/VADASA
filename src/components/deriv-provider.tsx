@@ -65,6 +65,14 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const [consecutiveRealLosses, setConsecutiveRealLosses] = useState(0);
   const [isVirtualShifted, setIsVirtualShifted] = useState(false);
 
+  // Network Strength & Auto-Recovery State
+  const [isReconnecting, setIsReconnecting] = useState(false);
+  const [networkGlitch, setNetworkGlitch] = useState(false);
+  const [networkStrength, setNetworkStrength] = useState<number>(0);
+  const [networkLatencyMs, setNetworkLatencyMs] = useState<number | null>(null);
+  const [networkQuality, setNetworkQuality] = useState<'excellent' | 'good' | 'fair' | 'poor' | 'offline'>('offline');
+  const [refreshCountdown, setRefreshCountdown] = useState<number | null>(null);
+
   const ws = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const settingsRef = useRef(executionSettings);
@@ -83,10 +91,105 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const isUnloadingRef = useRef(false);
   const activeTradeControllersRef = useRef<Set<AbortController>>(new Set());
 
+  // Ping / Recovery Refs
+  const pingSentAtRef = useRef<number | null>(null);
+  const missedPongsRef = useRef<number>(0);
+  const lastMessageAtRef = useRef<number>(0);
+  const connectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const isConnectingWsRef = useRef<boolean>(false);
+  const isIntentionalCloseRef = useRef<boolean>(false);
+  const activeAccountIdRef = useRef<string | null>(null);
+  const failedReconnectAttemptsRef = useRef<number>(0);
+  const disconnectedAtRef = useRef<number | null>(null);
+  const hasCeasedCompletelyRef = useRef<boolean>(false);
+  const isRecoveringReloadRef = useRef<boolean>(false);
+  const isProbingRecoveryRef = useRef<boolean>(false);
+
+  // State Snapshot Refs for Background Recovery
+  const authStateRef = useRef(authState);
+  const strategyParamsRef = useRef(strategyParams);
+  const strategyTypeRef = useRef(strategyType);
+  const isBotEnabledRef = useRef(isBotEnabled);
+  const isHunterEnabledRef = useRef(isHunterEnabled);
+  const isMonitoringRef = useRef(isMonitoring);
+  const isMonitoringDexRef = useRef(isMonitoringDex);
+  const currentMartingaleLevelRef = useRef(currentMartingaleLevel);
+  const consecutiveVirtualLossesRef = useRef(consecutiveVirtualLosses);
+  const isHuntingInRealRef = useRef(isHuntingInReal);
+
+  const RECOVERY_SNAPSHOT_KEY = 'deriv_recovery_snapshot';
+
+  const writeRecoverySnapshot = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const currentAuth = authStateRef.current;
+      const activeAcc = currentAuth.accounts[currentAuth.activeAccountIndex];
+      const snapshot = {
+        savedAt: Date.now(),
+        selectedSymbol: selectedSymbolRef.current,
+        activeRobotId: activeRobotIdRef.current,
+        strategyType: strategyTypeRef.current,
+        strategyParams: strategyParamsRef.current,
+        executionSettings: settingsRef.current,
+        isBotEnabled: isBotEnabledRef.current,
+        isHunterEnabled: isHunterEnabledRef.current,
+        isMonitoring: isMonitoringRef.current,
+        isMonitoringDex: isMonitoringDexRef.current,
+        currentMartingaleLevel: currentMartingaleLevelRef.current,
+        consecutiveRealLosses: consecutiveRealLossesRef.current,
+        isVirtualShifted: isVirtualShiftedRef.current,
+        consecutiveVirtualLosses: consecutiveVirtualLossesRef.current,
+        isHuntingInReal: isHuntingInRealRef.current,
+        activeAccountIndex: currentAuth.activeAccountIndex,
+        activeAccountId: activeAcc?.account_id,
+        history: historyRef.current.slice(0, 50).map((t) =>
+          t.status === 'open' ? { ...t, status: 'nil' as const } : t
+        ),
+      };
+      sessionStorage.setItem(RECOVERY_SNAPSHOT_KEY, JSON.stringify(snapshot));
+    } catch (err) {
+      console.error('Failed to write recovery snapshot:', err);
+    }
+  }, []);
+
+  const updateNetworkMetricsFromLatency = useCallback((latencyMs: number, glitchDetected: boolean = false) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setNetworkStrength(0);
+      setNetworkQuality('offline');
+      setNetworkLatencyMs(null);
+      setNetworkGlitch(true);
+      return;
+    }
+
+    let strength = 98;
+    if (latencyMs <= 80) strength = 98;
+    else if (latencyMs <= 150) strength = Math.round(97 - ((latencyMs - 80) / 70) * 12);
+    else if (latencyMs <= 300) strength = Math.round(84 - ((latencyMs - 150) / 150) * 19);
+    else if (latencyMs <= 600) strength = Math.round(64 - ((latencyMs - 300) / 300) * 24);
+    else if (latencyMs <= 1500) strength = Math.round(39 - ((latencyMs - 600) / 900) * 24);
+    else strength = 10;
+
+    if (glitchDetected) {
+      strength = Math.max(8, strength - 20);
+    }
+
+    const quality: 'excellent' | 'good' | 'fair' | 'poor' | 'offline' =
+      strength >= 80 ? 'excellent' :
+      strength >= 60 ? 'good' :
+      strength >= 35 ? 'fair' :
+      strength > 0 ? 'poor' : 'offline';
+
+    setNetworkLatencyMs(latencyMs);
+    setNetworkStrength(strength);
+    setNetworkQuality(quality);
+    setNetworkGlitch(glitchDetected || latencyMs > 650);
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const markUnloading = () => {
       isUnloadingRef.current = true;
+      isIntentionalCloseRef.current = true;
       activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
       activeTradeControllersRef.current.clear();
     };
@@ -94,6 +197,14 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('pagehide', markUnloading);
     return () => {
       isUnloadingRef.current = true;
+      isIntentionalCloseRef.current = true;
+      if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
+      if (connectTimeoutRef.current) clearTimeout(connectTimeoutRef.current);
+      if (ws.current) {
+        ws.current.onclose = null;
+        ws.current.onerror = null;
+        ws.current.close();
+      }
       activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
       activeTradeControllersRef.current.clear();
       window.removeEventListener('beforeunload', markUnloading);
@@ -155,6 +266,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     const acc = authState.accounts[index];
     if (acc) {
       isUnloadingRef.current = true;
+      isIntentionalCloseRef.current = true;
+      sessionStorage.removeItem(RECOVERY_SNAPSHOT_KEY);
       activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
       activeTradeControllersRef.current.clear();
       const nextAuth: AuthState = {
@@ -209,6 +322,46 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     balanceRef.current = authState.balance || 0;
   }, [authState.balance]);
+
+  useEffect(() => {
+    authStateRef.current = authState;
+  }, [authState]);
+
+  useEffect(() => {
+    strategyParamsRef.current = strategyParams;
+  }, [strategyParams]);
+
+  useEffect(() => {
+    strategyTypeRef.current = strategyType;
+  }, [strategyType]);
+
+  useEffect(() => {
+    isBotEnabledRef.current = isBotEnabled;
+  }, [isBotEnabled]);
+
+  useEffect(() => {
+    isHunterEnabledRef.current = isHunterEnabled;
+  }, [isHunterEnabled]);
+
+  useEffect(() => {
+    isMonitoringRef.current = isMonitoring;
+  }, [isMonitoring]);
+
+  useEffect(() => {
+    isMonitoringDexRef.current = isMonitoringDex;
+  }, [isMonitoringDex]);
+
+  useEffect(() => {
+    currentMartingaleLevelRef.current = currentMartingaleLevel;
+  }, [currentMartingaleLevel]);
+
+  useEffect(() => {
+    consecutiveVirtualLossesRef.current = consecutiveVirtualLosses;
+  }, [consecutiveVirtualLosses]);
+
+  useEffect(() => {
+    isHuntingInRealRef.current = isHuntingInReal;
+  }, [isHuntingInReal]);
 
   const handleSelfSettlement = useCallback((tick: Tick) => {
     const pendingTrades = pendingTradesRef.current;
@@ -430,34 +583,65 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     setIsAnalyzingDex(false);
   }, [strategyParams.dexAnalysisMode, strategyParams.dexBarrier, strategyParams.dexPatternMinLen, strategyParams.dexPatternMaxLen, selectedSymbol]);
 
-  const connect = useCallback(async (accountId: string) => {
+  const connect = useCallback(async (accountId: string, options?: { silent?: boolean }) => {
     if (ws.current) {
+      isIntentionalCloseRef.current = true;
       ws.current.onclose = null;
+      ws.current.onerror = null;
       ws.current.close();
       ws.current = null;
     }
-    if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
+    if (pingIntervalRef.current) {
+      clearInterval(pingIntervalRef.current);
+      pingIntervalRef.current = null;
+    }
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
+    }
 
-    setIsAuthorizing(true);
+    isIntentionalCloseRef.current = false;
+    isConnectingWsRef.current = true;
+    activeAccountIdRef.current = accountId;
+
+    if (!options?.silent) {
+      setIsAuthorizing(true);
+    }
 
     try {
       const sessionToken = getSessionToken();
-      const otpRes = await fetch('/api/deriv/ws-otp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {})
-        },
-        body: JSON.stringify({ account_id: accountId })
-      });
+      const otpController = new AbortController();
+      // Generous 15s timeout so slow/weak networks can still obtain a WebSocket OTP
+      const otpTimeout = setTimeout(() => otpController.abort(), 15000);
+      let otpRes: Response;
+      try {
+        otpRes = await fetch('/api/deriv/ws-otp', {
+          method: 'POST',
+          cache: 'no-store',
+          signal: otpController.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {})
+          },
+          body: JSON.stringify({ account_id: accountId })
+        });
+      } finally {
+        clearTimeout(otpTimeout);
+      }
       const otpData = await otpRes.json();
 
       if (otpRes.status === 401) {
+        isConnectingWsRef.current = false;
         patRef.current = null;
         sessionStorage.removeItem('deriv_pat_session');
+        sessionStorage.removeItem(RECOVERY_SNAPSHOT_KEY);
         localStorage.removeItem('deriv_auth');
         setAuthState({ isLoggedIn: false, isAdmin: false, accounts: [], activeAccountIndex: 0 });
         setIsConnected(false);
+        setIsReconnecting(false);
+        setNetworkStrength(0);
+        setNetworkLatencyMs(null);
+        setNetworkQuality('offline');
         setIsAuthorizing(false);
         toast({ variant: "destructive", title: "Session Expired", description: "Please authorize your Deriv token again." });
         return;
@@ -468,11 +652,71 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       const socket = new WebSocket(otpData.ws_url);
       ws.current = socket;
 
+      // Generous 15s handshake window so weak/slow networks can still open WebSocket
+      connectTimeoutRef.current = setTimeout(() => {
+        if (socket.readyState === WebSocket.CONNECTING) {
+          console.warn('WebSocket handshake timed out after 15s on weak link.');
+          socket.close();
+        }
+      }, 15000);
+
       socket.onopen = () => {
+        if (connectTimeoutRef.current) {
+          clearTimeout(connectTimeoutRef.current);
+          connectTimeoutRef.current = null;
+        }
+        isConnectingWsRef.current = false;
+        failedReconnectAttemptsRef.current = 0;
+        disconnectedAtRef.current = null;
+        hasCeasedCompletelyRef.current = false;
+
         setIsConnected(true);
-        pingIntervalRef.current = setInterval(() => {
-          if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ ping: 1 }));
-        }, 10000);
+        setIsReconnecting(false);
+        setNetworkGlitch(false);
+        setRefreshCountdown(null);
+        missedPongsRef.current = 0;
+        pingSentAtRef.current = null;
+        lastMessageAtRef.current = Date.now();
+        setNetworkStrength((prev) => (prev > 0 ? prev : 85));
+        setNetworkQuality((prev) => (prev === 'offline' ? 'excellent' : prev));
+
+        const sendPing = () => {
+          if (socket.readyState !== WebSocket.OPEN) return;
+
+          const silenceMs = Date.now() - lastMessageAtRef.current;
+
+          if (pingSentAtRef.current !== null) {
+            const waitingMs = performance.now() - pingSentAtRef.current;
+            if (waitingMs > 3000) {
+              missedPongsRef.current += 1;
+              // Reflect weak/slow network in UI WITHOUT tearing down the WebSocket!
+              const degraded = Math.max(12, Math.round(45 - Math.min(33, waitingMs / 500)));
+              setNetworkStrength(degraded);
+              setNetworkQuality(degraded >= 35 ? 'fair' : 'poor');
+              setNetworkGlitch(true);
+            }
+
+            // Only close zombie socket when browser is offline OR 45 full seconds pass with ZERO messages of any kind
+            if ((typeof navigator !== 'undefined' && navigator.onLine === false) || silenceMs > 45000) {
+              console.warn('WebSocket completely silent for 45s or offline; closing stale socket for recovery.');
+              socket.close();
+              return;
+            }
+
+            // Do not overwrite in-flight ping timestamp until >= 15s elapsed so slow pongs measure accurate RTT
+            if (waitingMs < 15000) return;
+          }
+
+          pingSentAtRef.current = performance.now();
+          try {
+            socket.send(JSON.stringify({ ping: 1 }));
+          } catch (sendErr) {
+            console.warn('Ping send failed:', sendErr);
+          }
+        };
+
+        sendPing();
+        pingIntervalRef.current = setInterval(sendPing, 5000);
 
         const sym = selectedSymbolRef.current;
         socket.send(JSON.stringify({ balance: 1, subscribe: 1 }));
@@ -482,6 +726,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       };
 
       socket.onmessage = (msg) => {
+        lastMessageAtRef.current = Date.now();
         let data: any;
         try {
           data = JSON.parse(msg.data);
@@ -496,8 +741,23 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           setIsAuthorizing(false);
           return;
         }
+
+        if (data.msg_type === 'pong') {
+          const rtt = pingSentAtRef.current !== null ? Math.max(1, Math.round(performance.now() - pingSentAtRef.current)) : null;
+          pingSentAtRef.current = null;
+          missedPongsRef.current = 0;
+          if (rtt !== null) {
+            updateNetworkMetricsFromLatency(rtt, rtt > 800);
+          } else {
+            setNetworkGlitch(false);
+          }
+        }
         
         if (data.msg_type === 'tick') {
+          if (missedPongsRef.current === 0) {
+            setNetworkStrength((prev) => (prev === 0 ? 85 : prev));
+            setNetworkQuality((prev) => (prev === 'offline' ? 'excellent' : prev));
+          }
           if (data.tick.symbol === selectedSymbolRef.current) {
             const newTick = { quote: data.tick.quote, epoch: data.tick.epoch, id: `tick-${data.tick.epoch}` };
             setCurrentTicks(prev => {
@@ -537,20 +797,77 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         }
       };
 
-      socket.onerror = (event) => {
-        console.error('Deriv WebSocket error:', event);
-        toast({ variant: "destructive", title: "Stream Connection Error", description: "WebSocket connection failed." });
+      const markDisconnected = () => {
+        if (connectTimeoutRef.current) {
+          clearTimeout(connectTimeoutRef.current);
+          connectTimeoutRef.current = null;
+        }
+        if (pingIntervalRef.current) {
+          clearInterval(pingIntervalRef.current);
+          pingIntervalRef.current = null;
+        }
+        isConnectingWsRef.current = false;
+        pingSentAtRef.current = null;
+        if (isIntentionalCloseRef.current || isUnloadingRef.current) return;
+
+        failedReconnectAttemptsRef.current += 1;
+        if (disconnectedAtRef.current === null) {
+          disconnectedAtRef.current = Date.now();
+        }
+        if (
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          failedReconnectAttemptsRef.current >= 3 ||
+          Date.now() - disconnectedAtRef.current >= 30000
+        ) {
+          hasCeasedCompletelyRef.current = true;
+        }
+
+        writeRecoverySnapshot();
         setIsConnected(false);
+        setNetworkStrength(0);
+        setNetworkLatencyMs(null);
+        setNetworkQuality('offline');
+        setNetworkGlitch(true);
+        setIsReconnecting(true);
         setIsAuthorizing(false);
       };
 
-      socket.onclose = () => setIsConnected(false);
+      socket.onerror = (event) => {
+        console.error('Deriv WebSocket error:', event);
+        markDisconnected();
+      };
+
+      socket.onclose = () => {
+        markDisconnected();
+      };
     } catch (err: any) {
+      isConnectingWsRef.current = false;
+      failedReconnectAttemptsRef.current += 1;
+      if (disconnectedAtRef.current === null) {
+        disconnectedAtRef.current = Date.now();
+      }
+      if (
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        failedReconnectAttemptsRef.current >= 3 ||
+        Date.now() - disconnectedAtRef.current >= 30000
+      ) {
+        hasCeasedCompletelyRef.current = true;
+      }
+
       console.error('Deriv WebSocket connect error:', err);
-      toast({ variant: "destructive", title: "Auth Protocol Fault", description: err.message });
+      writeRecoverySnapshot();
+      setIsConnected(false);
+      setNetworkStrength(0);
+      setNetworkLatencyMs(null);
+      setNetworkQuality('offline');
+      setNetworkGlitch(true);
+      setIsReconnecting(true);
       setIsAuthorizing(false);
+      if (!options?.silent) {
+        toast({ variant: "destructive", title: "WebSocket Disconnected", description: err.message || "Retrying persistent WebSocket connection..." });
+      }
     }
-  }, [getSessionToken]);
+  }, [getSessionToken, updateNetworkMetricsFromLatency, writeRecoverySnapshot]);
 
   useEffect(() => {
     if (!ws.current || ws.current.readyState !== WebSocket.OPEN) return;
@@ -843,6 +1160,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(() => {
     isUnloadingRef.current = true;
+    isIntentionalCloseRef.current = true;
+    sessionStorage.removeItem(RECOVERY_SNAPSHOT_KEY);
     activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
     activeTradeControllersRef.current.clear();
     patRef.current = null;
@@ -959,16 +1278,94 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           if (savedExec && !savedPrefs?.executionSettings) setExecutionSettings({ ...DEFAULT_EXECUTION_SETTINGS, ...JSON.parse(savedExec) });
         }
 
+        const rawRecovery = sessionStorage.getItem(RECOVERY_SNAPSHOT_KEY);
+        let recoverySnapshot: any = null;
+        if (rawRecovery) {
+          try {
+            const parsedRecovery = JSON.parse(rawRecovery);
+            if (parsedRecovery && Date.now() - (parsedRecovery.savedAt || 0) < 30 * 60 * 1000) {
+              recoverySnapshot = parsedRecovery;
+            }
+          } catch (recErr) {
+            console.error('Failed to parse recovery snapshot:', recErr);
+          }
+          sessionStorage.removeItem(RECOVERY_SNAPSHOT_KEY);
+        }
+
+        if (recoverySnapshot) {
+          if (recoverySnapshot.selectedSymbol) {
+            setSelectedSymbol(recoverySnapshot.selectedSymbol);
+            selectedSymbolRef.current = recoverySnapshot.selectedSymbol;
+          }
+          if (recoverySnapshot.activeRobotId) {
+            setActiveRobotId(recoverySnapshot.activeRobotId);
+            activeRobotIdRef.current = recoverySnapshot.activeRobotId;
+          }
+          if (recoverySnapshot.strategyType) {
+            setStrategyType(recoverySnapshot.strategyType);
+            strategyTypeRef.current = recoverySnapshot.strategyType;
+          }
+          if (recoverySnapshot.strategyParams) {
+            const mergedParams = { ...DEFAULT_STRATEGY_PARAMS, ...recoverySnapshot.strategyParams };
+            setStrategyParams(mergedParams);
+            strategyParamsRef.current = mergedParams;
+          }
+          if (recoverySnapshot.executionSettings) {
+            const mergedExec = { ...DEFAULT_EXECUTION_SETTINGS, ...recoverySnapshot.executionSettings };
+            setExecutionSettings(mergedExec);
+            settingsRef.current = mergedExec;
+          }
+          if (typeof recoverySnapshot.isBotEnabled === 'boolean') setIsBotEnabled(recoverySnapshot.isBotEnabled);
+          if (typeof recoverySnapshot.isHunterEnabled === 'boolean') setIsHunterEnabled(recoverySnapshot.isHunterEnabled);
+          if (typeof recoverySnapshot.currentMartingaleLevel === 'number') {
+            setCurrentMartingaleLevel(recoverySnapshot.currentMartingaleLevel);
+            currentMartingaleLevelRef.current = recoverySnapshot.currentMartingaleLevel;
+          }
+          if (typeof recoverySnapshot.consecutiveRealLosses === 'number') {
+            setConsecutiveRealLosses(recoverySnapshot.consecutiveRealLosses);
+            consecutiveRealLossesRef.current = recoverySnapshot.consecutiveRealLosses;
+          }
+          if (typeof recoverySnapshot.isVirtualShifted === 'boolean') {
+            setIsVirtualShifted(recoverySnapshot.isVirtualShifted);
+            isVirtualShiftedRef.current = recoverySnapshot.isVirtualShifted;
+          }
+          if (typeof recoverySnapshot.consecutiveVirtualLosses === 'number') {
+            setConsecutiveVirtualLosses(recoverySnapshot.consecutiveVirtualLosses);
+            consecutiveVirtualLossesRef.current = recoverySnapshot.consecutiveVirtualLosses;
+          }
+          if (typeof recoverySnapshot.isHuntingInReal === 'boolean') {
+            setIsHuntingInReal(recoverySnapshot.isHuntingInReal);
+            isHuntingInRealRef.current = recoverySnapshot.isHuntingInReal;
+          }
+          if (Array.isArray(recoverySnapshot.history)) {
+            setHistory(recoverySnapshot.history);
+            historyRef.current = recoverySnapshot.history;
+          }
+          if (typeof recoverySnapshot.isMonitoring === 'boolean') {
+            setIsMonitoring(recoverySnapshot.isMonitoring);
+            isMonitoringRef.current = recoverySnapshot.isMonitoring;
+          }
+          if (typeof recoverySnapshot.isMonitoringDex === 'boolean') {
+            setIsMonitoringDex(recoverySnapshot.isMonitoringDex);
+            isMonitoringDexRef.current = recoverySnapshot.isMonitoringDex;
+          }
+        }
+
         if (savedAuth) {
           const parsedAuth = JSON.parse(savedAuth);
           if (parsedAuth.isLoggedIn && parsedAuth.accounts?.length > 0) {
-            if (proto.isSaveSettingsEnabled && savedPrefs) {
+            const targetAccId = recoverySnapshot?.activeAccountId || (proto.isSaveSettingsEnabled ? savedPrefs?.activeAccountId : undefined);
+            const targetAccIdx = typeof recoverySnapshot?.activeAccountIndex === 'number'
+              ? recoverySnapshot.activeAccountIndex
+              : (proto.isSaveSettingsEnabled ? savedPrefs?.activeAccountIndex : undefined);
+
+            if (targetAccId || typeof targetAccIdx === 'number') {
               let resolvedIdx = -1;
-              if (savedPrefs.activeAccountId) {
-                resolvedIdx = parsedAuth.accounts.findIndex((a: any) => a.account_id === savedPrefs.activeAccountId);
+              if (targetAccId) {
+                resolvedIdx = parsedAuth.accounts.findIndex((a: any) => a.account_id === targetAccId);
               }
-              if (resolvedIdx < 0 && typeof savedPrefs.activeAccountIndex === 'number' && parsedAuth.accounts[savedPrefs.activeAccountIndex]) {
-                resolvedIdx = savedPrefs.activeAccountIndex;
+              if (resolvedIdx < 0 && typeof targetAccIdx === 'number' && parsedAuth.accounts[targetAccIdx]) {
+                resolvedIdx = targetAccIdx;
               }
               if (resolvedIdx >= 0) {
                 const chosenAcc = parsedAuth.accounts[resolvedIdx];
@@ -979,15 +1376,28 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
               }
             }
 
-            const sessionRes = await fetch('/api/deriv/login');
-            const sessionData = await sessionRes.json();
-            if (!isMounted) return;
+            let hasToken = Boolean(getSessionToken());
+            try {
+              const sessionRes = await fetch('/api/deriv/login', { cache: 'no-store' });
+              const sessionData = await sessionRes.json();
+              if (!isMounted) return;
+              hasToken = Boolean(sessionData.authenticated) || hasToken;
+            } catch (sessionCheckErr) {
+              console.error('Session check error during init:', sessionCheckErr);
+            }
 
-            const hasToken = sessionData.authenticated || Boolean(getSessionToken());
             if (hasToken) {
               setAuthState(parsedAuth);
               const activeAcc = parsedAuth.accounts[parsedAuth.activeAccountIndex] || parsedAuth.accounts[0];
-              if (activeAcc) connect(activeAcc.account_id);
+              if (activeAcc) {
+                connect(activeAcc.account_id);
+              }
+              if (recoverySnapshot) {
+                toast({
+                  title: 'Connection Restored',
+                  description: 'System auto-refreshed and trading state has resumed.',
+                });
+              }
             } else {
               localStorage.removeItem('deriv_auth');
               setAuthState({ isLoggedIn: false, isAdmin: false, accounts: [], activeAccountIndex: 0 });
@@ -1008,6 +1418,208 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       isMounted = false;
     };
   }, []);
+
+  // Browser online/offline event watchers + Two-Tier Persistent WebSocket / Auto-Refresh Recovery
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleOffline = () => {
+      if (!authStateRef.current.isLoggedIn) {
+        setNetworkStrength(0);
+        setNetworkLatencyMs(null);
+        setNetworkQuality('offline');
+        setNetworkGlitch(true);
+        return;
+      }
+      hasCeasedCompletelyRef.current = true;
+      if (disconnectedAtRef.current === null) {
+        disconnectedAtRef.current = Date.now();
+      }
+      writeRecoverySnapshot();
+      setIsConnected(false);
+      setNetworkStrength(0);
+      setNetworkLatencyMs(null);
+      setNetworkQuality('offline');
+      setNetworkGlitch(true);
+      setIsReconnecting(true);
+      if (ws.current) {
+        isIntentionalCloseRef.current = true;
+        ws.current.onclose = null;
+        ws.current.onerror = null;
+        ws.current.close();
+        ws.current = null;
+        isIntentionalCloseRef.current = false;
+      }
+    };
+
+    window.addEventListener('offline', handleOffline);
+    return () => window.removeEventListener('offline', handleOffline);
+  }, [writeRecoverySnapshot]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!authState.isLoggedIn || isConnected || isInitializing || isAuthorizing) {
+      if (isConnected) {
+        setRefreshCountdown(null);
+        setIsReconnecting(false);
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let countdown = 5;
+    setIsReconnecting(true);
+    setRefreshCountdown(hasCeasedCompletelyRef.current ? countdown : null);
+
+    const attemptRecovery = async () => {
+      if (
+        cancelled ||
+        isConnectingWsRef.current ||
+        isProbingRecoveryRef.current ||
+        isRecoveringReloadRef.current ||
+        isUnloadingRef.current
+      ) {
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        hasCeasedCompletelyRef.current = true;
+        return;
+      }
+
+      const currentAuth = authStateRef.current;
+      const activeAcc = currentAuth.accounts[currentAuth.activeAccountIndex] || currentAuth.accounts[0];
+      const accountId = activeAccountIdRef.current || activeAcc?.account_id;
+      if (!accountId) return;
+
+      // Tier 1: While network has NOT completely ceased (< 3 failed reconnects & < 30s),
+      // persistently reconnect the WebSocket in-place WITHOUT refreshing the page.
+      const elapsedDisconnect = disconnectedAtRef.current ? Date.now() - disconnectedAtRef.current : 0;
+      if (!hasCeasedCompletelyRef.current && failedReconnectAttemptsRef.current < 3 && elapsedDisconnect < 30000) {
+        setRefreshCountdown(null);
+        await connect(accountId, { silent: true });
+        return;
+      }
+
+      // Tier 2: Network/WebSocket completely ceased -> probe connectivity in background;
+      // only auto-refresh the whole system once network & Deriv WebSocket are restored.
+      hasCeasedCompletelyRef.current = true;
+      isProbingRecoveryRef.current = true;
+      try {
+        const sessionToken = getSessionToken();
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
+        let otpRes: Response;
+        try {
+          otpRes = await fetch('/api/deriv/ws-otp', {
+            method: 'POST',
+            cache: 'no-store',
+            signal: controller.signal,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {})
+            },
+            body: JSON.stringify({ account_id: accountId })
+          });
+        } finally {
+          clearTimeout(timeoutId);
+        }
+
+        if (cancelled) return;
+
+        if (otpRes.status === 401) {
+          patRef.current = null;
+          sessionStorage.removeItem('deriv_pat_session');
+          sessionStorage.removeItem(RECOVERY_SNAPSHOT_KEY);
+          localStorage.removeItem('deriv_auth');
+          setAuthState({ isLoggedIn: false, isAdmin: false, accounts: [], activeAccountIndex: 0 });
+          setIsReconnecting(false);
+          setRefreshCountdown(null);
+          return;
+        }
+
+        if (!otpRes.ok) return;
+        const otpData = await otpRes.json();
+        if (!otpData?.ws_url || cancelled) return;
+
+        // Confirm live Deriv WebSocket handshake succeeds (10s allowance for very slow recovery)
+        const wsHealthy = await new Promise<boolean>((resolve) => {
+          let settled = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(wsTimer);
+            try {
+              probeWs.onopen = null;
+              probeWs.onerror = null;
+              probeWs.onclose = null;
+              if (probeWs.readyState === WebSocket.OPEN || probeWs.readyState === WebSocket.CONNECTING) {
+                probeWs.close();
+              }
+            } catch {}
+            resolve(ok);
+          };
+
+          const probeWs = new WebSocket(otpData.ws_url);
+          const wsTimer = setTimeout(() => finish(false), 10000);
+          probeWs.onopen = () => finish(true);
+          probeWs.onerror = () => finish(false);
+          probeWs.onclose = () => finish(false);
+        });
+
+        if (cancelled || !wsHealthy) return;
+
+        // Network & WebSocket confirmed restored after complete outage: persist trading state & auto-refresh
+        writeRecoverySnapshot();
+        isRecoveringReloadRef.current = true;
+        isIntentionalCloseRef.current = true;
+        isUnloadingRef.current = true;
+        window.location.reload();
+      } catch {
+        // Still offline/unreachable; keep retrying quietly in background
+      } finally {
+        isProbingRecoveryRef.current = false;
+      }
+    };
+
+    const handleOnline = () => {
+      if (hasCeasedCompletelyRef.current) {
+        countdown = 1;
+        setRefreshCountdown(1);
+      }
+      attemptRecovery();
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        attemptRecovery();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    // Wait 3.5s before first persistent reconnect / probe so brief handshakes aren't churned
+    const timer = setInterval(() => {
+      if (cancelled || isRecoveringReloadRef.current) return;
+      if (isConnectingWsRef.current || isProbingRecoveryRef.current) return;
+
+      countdown -= 1;
+      if (countdown <= 0) {
+        if (hasCeasedCompletelyRef.current) setRefreshCountdown(0);
+        attemptRecovery();
+        countdown = 5;
+      } else {
+        setRefreshCountdown(hasCeasedCompletelyRef.current ? countdown : null);
+      }
+    }, 1000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [authState.isLoggedIn, isConnected, isInitializing, isAuthorizing, connect, getSessionToken, writeRecoverySnapshot]);
 
   useEffect(() => {
     if (!isInitializing) {
@@ -1242,7 +1854,14 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
                 : `REAL ACCOUNT · ${consecutiveRealLosses}/${Math.max(1, parseInt(executionSettings.virtualShifts || '2', 10) || 2)} LOSSES TO SHIFT · LVL ${currentMartingaleLevel}`)
             : (currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'BASE STRIKE ACTIVE'),
       },
-      isConnected, isReconnecting: false, networkGlitch: false, aiGaps, refreshCountdown: null,
+      isConnected,
+      isReconnecting,
+      networkGlitch,
+      networkStrength,
+      networkLatencyMs,
+      networkQuality,
+      aiGaps,
+      refreshCountdown,
       isAnalyzingDex, historicalAnalysis,
       isMonitoringDex,
       setIsMonitoringDex: (val) => {

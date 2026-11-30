@@ -240,6 +240,9 @@ export interface DerivContextType {
   isConnected: boolean;
   isReconnecting: boolean;
   networkGlitch: boolean;
+  networkStrength: number;
+  networkLatencyMs: number | null;
+  networkQuality: 'excellent' | 'good' | 'fair' | 'poor' | 'offline';
   aiGaps: { over: number[]; under: number[] };
   refreshCountdown: number | null;
   fetchHistoricalData: (count: number) => void;
