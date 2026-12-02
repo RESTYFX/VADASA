@@ -51,7 +51,8 @@ export const TARGET_NET_YIELDS: Record<string, number> = {
 };
 
 export function getMarketPrecision(symbol: string): number {
-  const s = symbol.toUpperCase();
+  const s = (symbol || '').toUpperCase();
+  if (s.startsWith('1HZ')) return 2;
   if (s.includes('100')) return 2;
   if (s.includes('75') || s.includes('50')) return 4;
   if (s.includes('10') || s.includes('25')) return 3;
@@ -59,9 +60,10 @@ export function getMarketPrecision(symbol: string): number {
 }
 
 export function getDigit(quote: number, symbol: string): number {
+  if (!Number.isFinite(quote)) return NaN;
   const precision = getMarketPrecision(symbol);
   const str = quote.toFixed(precision);
-  return parseInt(str.charAt(str.length - 1));
+  return parseInt(str.charAt(str.length - 1), 10);
 }
 
 export function calculateSimulationProfit(stake: number, type: string, dynamicPayout?: number, barrier?: number): number {

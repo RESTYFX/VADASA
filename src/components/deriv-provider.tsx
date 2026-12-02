@@ -4,6 +4,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import type { MarketSymbol, Tick, AuthState, TradeHistoryItem, StrategyType, StrategyParams, ExecutionSettings, BalanceOverride, RobotId, DerivContextType, SessionProtocolSettings, HistoricalAnalysisResult, SavedToken, DiscoveredPattern } from '@/lib/deriv-types';
 import { getDigit, getMarketPrecision, settleSimulatedTrade, calculateSimulationProfit } from '@/lib/simulation-engine';
+import { analyzeMagicBox } from '@/lib/magic-box-engine';
 import { toast } from "@/hooks/use-toast";
 
 const DerivContext = createContext<DerivContextType | undefined>(undefined);
@@ -17,7 +18,7 @@ const FALLBACK_MARKETS: MarketSymbol[] = [
 ];
 
 const DEFAULT_STRATEGY_PARAMS: StrategyParams = { 
-  overBarrier: '4', underBarrier: '5', matchDigit: '0', differDigit: '0', differStrategy: 'static', differDigitsToTrade: '1,7', differEntryTriggers: '1,5,7', continuityContract: 'even_odd', continuityStrategy: 'continuous', continuityPattern1: '', continuityDirection1: 'even', continuityPattern2: '', continuityDirection2: 'odd', matchStrategy: 'scanner', matchDigitsToTrade: '0', matchEntryDigits: '1,5,3,4', matchEntryCount: '1', aiMissingDigitsCount: '3', aiScannerMode: 'over_under', aiGreaterCount: '4', aiLesserCount: '3', magicMultiMarketEnabled: false, magicSelectedMarkets: ['R_10', 'R_25', 'R_50', 'R_75', 'R_100'], magicDominanceDiffThreshold: '0', isN3MasterEnabled: false, dexTickCount: '1000', dexAnalysisMode: 'even_odd', dexPatternMinLen: '2', dexPatternMaxLen: '4', dexTargetStreak: '5', dexMatchDigit: '0', dexDirection: 'even', dexBarrier: '4', dexMatchPeakDigits: '1'
+  overBarrier: '4', underBarrier: '5', matchDigit: '0', differDigit: '0', differStrategy: 'static', differDigitsToTrade: '1,7', differEntryTriggers: '1,5,7', continuityContract: 'even_odd', continuityStrategy: 'continuous', continuityPattern1: '', continuityDirection1: 'even', continuityPattern2: '', continuityDirection2: 'odd', matchStrategy: 'scanner', matchDigitsToTrade: '0', matchEntryDigits: '1,5,3,4', matchEntryCount: '1', aiMissingDigitsCount: '3', aiScannerMode: 'over_under', aiGreaterCount: '4', aiLesserCount: '3', magicMultiMarketEnabled: false, magicSelectedMarkets: ['R_10', 'R_25', 'R_50', 'R_75', 'R_100'], magicDominanceDiffThreshold: '0', magicAccuracyMode: 'high', isN3MasterEnabled: false, dexTickCount: '1000', dexAnalysisMode: 'even_odd', dexPatternMinLen: '2', dexPatternMaxLen: '4', dexTargetStreak: '5', dexMatchDigit: '0', dexDirection: 'even', dexBarrier: '4', dexMatchPeakDigits: '1'
 };
 
 const DEFAULT_EXECUTION_SETTINGS: ExecutionSettings = {
@@ -72,6 +73,10 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const [networkLatencyMs, setNetworkLatencyMs] = useState<number | null>(null);
   const [networkQuality, setNetworkQuality] = useState<'excellent' | 'good' | 'fair' | 'poor' | 'offline'>('offline');
   const [refreshCountdown, setRefreshCountdown] = useState<number | null>(null);
+  const [tradeTimer, setTradeTimer] = useState<{ accumulatedMs: number; startedAt: number | null }>({
+    accumulatedMs: 0,
+    startedAt: null,
+  });
 
   const ws = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -117,10 +122,12 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const consecutiveVirtualLossesRef = useRef(consecutiveVirtualLosses);
   const isHuntingInRealRef = useRef(isHuntingInReal);
   const isConnectedRef = useRef(isConnected);
+  const tradeTimerRef = useRef(tradeTimer);
 
   const RECOVERY_SNAPSHOT_KEY = 'deriv_recovery_snapshot';
   const TRADE_HISTORY_STORAGE_KEY = 'deriv_trade_history';
   const LIVE_TRADING_STATE_KEY = 'deriv_live_trading_state';
+  const TRADE_TIMER_STORAGE_KEY = 'deriv_trade_timer';
 
   const buildLiveTradingSnapshot = useCallback(() => {
     const currentAuth = authStateRef.current;
@@ -143,6 +150,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       isHuntingInReal: isHuntingInRealRef.current,
       activeAccountIndex: currentAuth.activeAccountIndex,
       activeAccountId: activeAcc?.account_id,
+      tradeTimer: tradeTimerRef.current,
     };
   }, []);
 
@@ -155,6 +163,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       );
       localStorage.setItem(TRADE_HISTORY_STORAGE_KEY, JSON.stringify(normalizedHistory));
       localStorage.setItem(LIVE_TRADING_STATE_KEY, JSON.stringify(liveSnapshot));
+      localStorage.setItem(TRADE_TIMER_STORAGE_KEY, JSON.stringify(tradeTimerRef.current));
       sessionStorage.setItem(
         RECOVERY_SNAPSHOT_KEY,
         JSON.stringify({
@@ -1254,34 +1263,32 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const magicSignal = useMemo(() => {
-    if (currentTicks.length < 2) return null;
-    const currentPrice = currentTicks[0].quote;
-    const sampleSize = parseInt(executionSettings.tickSample || '100');
-    const samples = currentTicks.slice(0, sampleSize);
-    if (samples.length < 2) return null;
-
-    let totalDiff = 0;
-    for (let i = 0; i < samples.length - 1; i++) {
-      totalDiff += Math.abs(samples[i].quote - samples[i+1].quote);
-    }
-    const avgDiff = totalDiff / (samples.length - 1);
-    const precision = getMarketPrecision(selectedSymbol);
-
-    const plusDigit = parseInt((currentPrice + avgDiff).toFixed(precision).slice(-1));
-    const minusDigit = parseInt((currentPrice - avgDiff).toFixed(precision).slice(-1));
-    
-    const overB = parseInt(strategyParams.overBarrier);
-    const underB = parseInt(strategyParams.underBarrier);
-
-    if (strategyType === 'even_odd') {
-      if (plusDigit % 2 === 0 && minusDigit % 2 === 0) return { type: 'even', text: 'TRADE EVEN' };
-      if (plusDigit % 2 !== 0 && minusDigit % 2 !== 0) return { type: 'odd', text: 'TRADE ODD' };
-    } else if (strategyType === 'over_under') {
-      if (plusDigit > overB && minusDigit > overB) return { type: 'over', text: `TRADE OVER ${overB}` };
-      if (plusDigit < underB && minusDigit < underB) return { type: 'under', text: `TRADE UNDER ${underB}` };
-    }
-    return null;
-  }, [currentTicks, strategyType, strategyParams.overBarrier, strategyParams.underBarrier, executionSettings.tickSample, selectedSymbol]);
+    const result = analyzeMagicBox({
+      ticks: currentTicks,
+      symbol: selectedSymbol,
+      strategyType,
+      tickSample: executionSettings.tickSample,
+      overBarrier: strategyParams.overBarrier,
+      underBarrier: strategyParams.underBarrier,
+      accuracyMode: strategyParams.magicAccuracyMode || 'high',
+      includeBacktest: false,
+    });
+    if (!result?.signal) return null;
+    return {
+      type: result.signal.type,
+      text: result.signal.text,
+      confidence: result.signal.confidence,
+      barrier: result.signal.barrier,
+    };
+  }, [
+    currentTicks,
+    strategyType,
+    strategyParams.overBarrier,
+    strategyParams.underBarrier,
+    strategyParams.magicAccuracyMode,
+    executionSettings.tickSample,
+    selectedSymbol,
+  ]);
 
   const matchedDigits = useMemo(() => {
     const samplesCount = Math.max(1, parseInt(executionSettings.tickSample || '30', 10) || 30);
@@ -1467,6 +1474,38 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             setIsMonitoringDex(activeSnapshot.isMonitoringDex);
             isMonitoringDexRef.current = activeSnapshot.isMonitoringDex;
           }
+        }
+
+        // Always restore persisted Trade Timer unless user clicked Clear Trade History
+        try {
+          const rawTimer = localStorage.getItem(TRADE_TIMER_STORAGE_KEY);
+          const parsedTimer = rawTimer ? JSON.parse(rawTimer) : activeSnapshot?.tradeTimer;
+          const restoredIsTrading = Boolean(activeSnapshot?.isMonitoring || activeSnapshot?.isMonitoringDex);
+
+          let restoredAccumulated = 0;
+          let restoredStartedAt: number | null = null;
+
+          if (parsedTimer && typeof parsedTimer === 'object') {
+            restoredAccumulated = Math.max(0, Number(parsedTimer.accumulatedMs) || 0);
+            if (typeof parsedTimer.startedAt === 'number' && Number.isFinite(parsedTimer.startedAt) && parsedTimer.startedAt > 0) {
+              restoredStartedAt = parsedTimer.startedAt;
+            }
+          }
+
+          if (restoredIsTrading) {
+            if (restoredStartedAt === null) {
+              restoredStartedAt = Date.now();
+            }
+          } else if (restoredStartedAt !== null) {
+            restoredAccumulated += Math.max(0, Date.now() - restoredStartedAt);
+            restoredStartedAt = null;
+          }
+
+          const nextTimer = { accumulatedMs: restoredAccumulated, startedAt: restoredStartedAt };
+          tradeTimerRef.current = nextTimer;
+          setTradeTimer(nextTimer);
+        } catch (timerErr) {
+          console.error('Failed to restore trade timer:', timerErr);
         }
 
         if (savedAuth) {
@@ -1750,6 +1789,44 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     }
   }, [history, isInitializing]);
 
+  // Sync Trade Duration Timer with Start/Stop state (only resets on Clear Trade History)
+  useEffect(() => {
+    if (isInitializing) return;
+    const isTradingRunning = isMonitoring || isMonitoringDex;
+    setTradeTimer((prev) => {
+      if (isTradingRunning) {
+        if (prev.startedAt !== null) return prev;
+        const next = { ...prev, startedAt: Date.now() };
+        tradeTimerRef.current = next;
+        return next;
+      } else {
+        if (prev.startedAt === null) return prev;
+        const next = {
+          accumulatedMs: prev.accumulatedMs + Math.max(0, Date.now() - prev.startedAt),
+          startedAt: null,
+        };
+        tradeTimerRef.current = next;
+        return next;
+      }
+    });
+  }, [isMonitoring, isMonitoringDex, isInitializing]);
+
+  // Continuously persist Trade Timer across refreshes and glitches
+  useEffect(() => {
+    tradeTimerRef.current = tradeTimer;
+    if (!isInitializing && typeof window !== 'undefined') {
+      try {
+        if (tradeTimer.accumulatedMs === 0 && tradeTimer.startedAt === null) {
+          localStorage.removeItem(TRADE_TIMER_STORAGE_KEY);
+        } else {
+          localStorage.setItem(TRADE_TIMER_STORAGE_KEY, JSON.stringify(tradeTimer));
+        }
+      } catch (err) {
+        console.error('Failed to persist trade timer:', err);
+      }
+    }
+  }, [tradeTimer, isInitializing]);
+
   // Continuously persist live trading state so Start Trading and martingale/shift progress survive any refresh
   useEffect(() => {
     if (!isInitializing && authState.isLoggedIn && typeof window !== 'undefined') {
@@ -1984,8 +2061,16 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     const tickKey = latestTick.id || latestTick.epoch;
     if (lastMagicBoxEpochRef.current === tickKey) return;
 
-    const barrier = magicSignal.type === 'over' ? parseInt(strategyParams.overBarrier) : 
-                    magicSignal.type === 'under' ? parseInt(strategyParams.underBarrier) : undefined;
+    const parsedOver = parseInt(strategyParams.overBarrier || '4', 10);
+    const parsedUnder = parseInt(strategyParams.underBarrier || '5', 10);
+    const barrier =
+      magicSignal.barrier !== undefined
+        ? magicSignal.barrier
+        : magicSignal.type === 'over'
+          ? (Number.isFinite(parsedOver) ? parsedOver : 4)
+          : magicSignal.type === 'under'
+            ? (Number.isFinite(parsedUnder) ? parsedUnder : 5)
+            : undefined;
     lastMagicBoxEpochRef.current = tickKey;
     setIsAutoTrading(true);
     placeTrade({ type: magicSignal.type, barrier }).then(trade => {
@@ -2017,8 +2102,19 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       clearHistory: () => {
         setHistory([]);
         historyRef.current = [];
+        const isTradingRunning = isMonitoringRef.current || isMonitoringDexRef.current;
+        const resetTimer = isTradingRunning
+          ? { accumulatedMs: 0, startedAt: Date.now() }
+          : { accumulatedMs: 0, startedAt: null };
+        tradeTimerRef.current = resetTimer;
+        setTradeTimer(resetTimer);
         if (typeof window !== 'undefined') {
           localStorage.removeItem(TRADE_HISTORY_STORAGE_KEY);
+          if (isTradingRunning) {
+            localStorage.setItem(TRADE_TIMER_STORAGE_KEY, JSON.stringify(resetTimer));
+          } else {
+            localStorage.removeItem(TRADE_TIMER_STORAGE_KEY);
+          }
         }
       }, 
       isAutoTrading, isBotEnabled, setIsBotEnabled, isHunterEnabled, setIsHunterEnabled, 
@@ -2068,7 +2164,9 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       addUpStep: 0,
       magicSignal,
       savedTokens,
-      removeSavedToken
+      removeSavedToken,
+      tradeTimer,
+      isTradingActive: isMonitoring || isMonitoringDex
     }}>
       {children}
     </DerivContext.Provider>

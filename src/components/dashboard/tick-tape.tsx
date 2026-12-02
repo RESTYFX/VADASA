@@ -4,18 +4,12 @@
 import React from 'react';
 import { useDeriv } from '@/components/deriv-provider';
 import { cn } from '@/lib/utils';
-import { TrendingUp, TrendingDown, Minus, Activity } from 'lucide-react';
+import { TrendingUp, TrendingDown, Minus } from 'lucide-react';
+import { getMarketPrecision } from '@/lib/simulation-engine';
 
 export function TickTape() {
   const { currentTicks, selectedSymbol } = useDeriv();
   const displayTicks = currentTicks.slice(0, 10);
-
-  const getMarketPrecision = (symbol: string): number => {
-    if (symbol.includes('100')) return 2;
-    if (symbol.includes('75') || symbol.includes('50')) return 4;
-    if (symbol.includes('10') || symbol.includes('25')) return 3;
-    return 2;
-  };
 
   const renderTick = (tick: any, index: number) => {
     const globalIndex = currentTicks.indexOf(tick);

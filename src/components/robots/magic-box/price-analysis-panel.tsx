@@ -1,77 +1,37 @@
 
 "use client";
 
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo } from 'react';
 import { useDeriv } from '@/components/deriv-provider';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Activity, TrendingUp, Microscope, Target, Timer } from 'lucide-react';
+import { Activity, TrendingUp, Microscope, Target, ShieldCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getMarketPrecision } from '@/lib/simulation-engine';
+import { analyzeMagicBox } from '@/lib/magic-box-engine';
 
 export function PriceAnalysisPanel() {
-  const { currentTicks, executionSettings, selectedSymbol, strategyParams, strategyType, isMonitoring, magicSignal } = useDeriv();
-  const [cooldown, setCooldown] = useState(0);
+  const { currentTicks, executionSettings, selectedSymbol, strategyParams, strategyType } = useDeriv();
 
   const analysis = useMemo(() => {
-    if (currentTicks.length < 2) return null;
-
-    const currentPrice = currentTicks[0].quote;
-    const prevPrice = currentTicks[1].quote;
-    const diff = currentPrice - prevPrice;
-
-    const sampleSize = parseInt(executionSettings.tickSample || '100');
-    const samples = currentTicks.slice(0, sampleSize);
-    
-    let totalAbsDiff = 0;
-    let count = 0;
-
-    for (let i = 0; i < samples.length - 1; i++) {
-      totalAbsDiff += Math.abs(samples[i].quote - samples[i+1].quote);
-      count++;
-    }
-
-    const avgDiff = count > 0 ? totalAbsDiff / count : 0;
-    const precision = getMarketPrecision(selectedSymbol);
-
-    const plusPrice = currentPrice + avgDiff;
-    const minusPrice = currentPrice - avgDiff;
-
-    const getDigitVal = (price: number) => {
-      const str = price.toFixed(precision);
-      return parseInt(str.charAt(str.length - 1));
-    };
-
-    const plusDigit = getDigitVal(plusPrice);
-    const minusDigit = getDigitVal(minusPrice);
-
-    return {
-      currentPrice,
-      prevPrice,
-      diff,
-      avgDiff,
-      sampleCount: samples.length,
-      plusPrice,
-      minusPrice,
-      plusDigit,
-      minusDigit,
-      precision
-    };
-  }, [currentTicks, executionSettings.tickSample, selectedSymbol]);
-
-  // Handle Cooldown Visuals (5-Second Sync)
-  useEffect(() => {
-    if (magicSignal && cooldown === 0 && isMonitoring) {
-      setCooldown(5);
-    }
-  }, [magicSignal, isMonitoring]);
-
-  useEffect(() => {
-    if (cooldown > 0) {
-      const timer = setTimeout(() => setCooldown(cooldown - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [cooldown]);
+    return analyzeMagicBox({
+      ticks: currentTicks,
+      symbol: selectedSymbol,
+      strategyType,
+      tickSample: executionSettings.tickSample,
+      overBarrier: strategyParams.overBarrier,
+      underBarrier: strategyParams.underBarrier,
+      accuracyMode: strategyParams.magicAccuracyMode || 'high',
+      includeBacktest: true,
+    });
+  }, [
+    currentTicks,
+    executionSettings.tickSample,
+    selectedSymbol,
+    strategyType,
+    strategyParams.overBarrier,
+    strategyParams.underBarrier,
+    strategyParams.magicAccuracyMode,
+  ]);
 
   if (!analysis) {
     return (
@@ -85,8 +45,10 @@ export function PriceAnalysisPanel() {
     );
   }
 
-  const overB = parseInt(strategyParams.overBarrier || '4');
-  const underB = parseInt(strategyParams.underBarrier || '5');
+  const parsedOver = parseInt(strategyParams.overBarrier || '4', 10);
+  const overB = Number.isFinite(parsedOver) ? Math.max(0, Math.min(8, parsedOver)) : 4;
+  const parsedUnder = parseInt(strategyParams.underBarrier || '5', 10);
+  const underB = Number.isFinite(parsedUnder) ? Math.max(1, Math.min(9, parsedUnder)) : 5;
 
   const getShiftStatus = (digit: number) => {
     if (strategyType === 'even_odd') {
@@ -96,6 +58,9 @@ export function PriceAnalysisPanel() {
     if (digit < underB) return 'UNDER';
     return 'NEUTRAL';
   };
+
+  const activeSignal = analysis.signal;
+  const bestCandidate = analysis.bestCandidate;
 
   return (
     <div className="space-y-4">
@@ -109,7 +74,7 @@ export function PriceAnalysisPanel() {
           </CardHeader>
           <CardContent className="p-3 md:p-4 space-y-4">
             <h2 className="text-2xl md:text-3xl font-code font-black text-foreground tracking-tighter tabular-nums truncate">
-              {analysis.currentPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 5 })}
+              {analysis.currentPrice.toFixed(analysis.precision)}
             </h2>
             <div className="flex items-center justify-between pt-2 border-t border-white/5">
               <span className="text-[7px] md:text-[8px] font-bold text-muted-foreground uppercase">Delta Pulse</span>
@@ -117,7 +82,7 @@ export function PriceAnalysisPanel() {
                 "flex items-center gap-1 font-code font-black text-[10px] md:text-xs tabular-nums",
                 analysis.diff > 0 ? "text-green-500" : analysis.diff < 0 ? "text-red-500" : "text-muted-foreground"
               )}>
-                {analysis.diff > 0 ? '+' : ''}{analysis.diff.toFixed(analysis.precision + 1)}
+                {analysis.diff > 0 ? '+' : ''}{analysis.diff.toFixed(analysis.precision)}
               </div>
             </div>
           </CardContent>
@@ -127,12 +92,12 @@ export function PriceAnalysisPanel() {
         <Card className="lg:col-span-3 bg-card border-accent/20 shadow-2xl overflow-hidden">
           <CardHeader className="bg-background/50 border-b border-white/5 p-2 md:p-3">
             <CardTitle className="text-[9px] md:text-[10px] font-black uppercase text-accent tracking-widest flex items-center gap-2">
-              <TrendingUp className="w-3 h-3" /> Avg Velocity
+              <TrendingUp className="w-3 h-3" /> EMA Velocity
             </CardTitle>
           </CardHeader>
           <CardContent className="p-3 md:p-4 space-y-4">
             <h2 className="text-2xl md:text-3xl font-code font-black text-accent tracking-tighter tabular-nums">
-              {analysis.avgDiff.toFixed(analysis.precision + 1)}
+              {analysis.emaVelocity.toFixed(analysis.precision + 1)}
             </h2>
             <div className="flex items-center justify-between pt-2 border-t border-white/5">
               <span className="text-[7px] md:text-[8px] font-bold text-muted-foreground uppercase">Window</span>
@@ -144,33 +109,48 @@ export function PriceAnalysisPanel() {
         {/* Neural Signal Directive */}
         <Card className={cn(
           "lg:col-span-5 bg-card border-2 shadow-2xl overflow-hidden transition-all duration-500",
-          magicSignal?.type.match(/even|over/) ? "border-green-500/40 bg-green-500/5 shadow-green-900/10" :
-          magicSignal?.type.match(/odd|under/) ? "border-red-500/40 bg-red-500/5 shadow-red-900/10" :
+          activeSignal?.type.match(/even|over/) ? "border-green-500/40 bg-green-500/5 shadow-green-900/10" :
+          activeSignal?.type.match(/odd|under/) ? "border-red-500/40 bg-red-500/5 shadow-red-900/10" :
           "border-primary/20 bg-primary/5"
         )}>
           <CardHeader className="bg-white/5 border-b border-white/5 p-2 md:p-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <CardTitle className="text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] flex items-center gap-2">
                 <Microscope className="w-3 h-3" /> Signal Authorization
               </CardTitle>
-              {cooldown > 0 && (
-                <Badge variant="outline" className="text-[8px] font-black uppercase border-orange-500/30 text-orange-400">
-                  <Timer className="w-2 h-2 mr-1" /> RECAL: {cooldown}S
-                </Badge>
-              )}
+              <div className="flex items-center gap-1.5">
+                {analysis.verifiedWinRate !== null && analysis.verifiedTotal > 0 && (
+                  <Badge variant="outline" className="text-[8px] font-black uppercase border-green-500/30 text-green-400">
+                    <ShieldCheck className="w-2.5 h-2.5 mr-1" />
+                    WIN: {analysis.verifiedWinRate.toFixed(0)}% ({analysis.verifiedWins}/{analysis.verifiedTotal})
+                  </Badge>
+                )}
+              </div>
             </div>
           </CardHeader>
-          <CardContent className="p-3 md:p-4 flex flex-col items-center justify-center min-h-[80px]">
+          <CardContent className="p-3 md:p-4 flex flex-col items-center justify-center min-h-[88px]">
             <span className={cn(
-              "text-lg md:text-2xl font-black italic tracking-tighter text-center animate-in zoom-in-95 duration-500",
-              magicSignal ? (magicSignal.type.match(/even|over/) ? "text-green-500" : "text-red-500") : "text-muted-foreground animate-pulse"
+              "text-lg md:text-2xl font-black italic tracking-tighter text-center animate-in zoom-in-95 duration-300",
+              activeSignal ? (activeSignal.type.match(/even|over/) ? "text-green-500" : "text-red-500") : "text-muted-foreground animate-pulse"
             )}>
-              {cooldown > 0 ? 'SYNCHRONIZING PULSE...' : (magicSignal?.text || 'ANALYZING PATH PARITY...')}
+              {!analysis.isReady
+                ? `CALIBRATING STREAM (${analysis.sampleCount}/15)...`
+                : (activeSignal?.text || 'SCANNING HIGH-CONFIDENCE SETUP...')}
             </span>
-            {magicSignal && cooldown === 0 && (
-              <div className="flex items-center gap-1.5 mt-1 px-2 py-0.5 bg-white/10 rounded-full border border-white/10">
-                <Target className="w-2 h-2 text-primary" />
-                <span className="text-[7px] md:text-[8px] font-black uppercase text-foreground">Authorized Pre-emption</span>
+            {activeSignal ? (
+              <div className="flex flex-wrap items-center justify-center gap-1.5 mt-1.5 px-2.5 py-0.5 bg-white/10 rounded-full border border-white/10">
+                <Target className="w-2.5 h-2.5 text-primary" />
+                <span className="text-[8px] font-black uppercase text-foreground">
+                  {activeSignal.confidence}% Confidence · {activeSignal.reasons.join(' · ')}
+                </span>
+              </div>
+            ) : bestCandidate && analysis.isReady && (
+              <div className="flex items-center gap-1.5 mt-1.5 px-2 py-0.5 bg-white/5 rounded-full border border-white/5">
+                <span className="text-[7px] md:text-[8px] font-bold uppercase text-muted-foreground">
+                  {bestCandidate.projAgree
+                    ? `Confidence ${bestCandidate.confidence}% / ${analysis.minConfidenceRequired}% Req · Markov ${bestCandidate.markov1Rate.toFixed(0)}%`
+                    : 'Awaiting Dual-Projection Consensus'}
+                </span>
               </div>
             )}
           </CardContent>
@@ -191,7 +171,9 @@ export function PriceAnalysisPanel() {
                 </span>
                 <Badge variant="outline" className={cn(
                   "text-[7px] md:text-[8px] font-black uppercase px-1 h-3 md:h-4",
-                  getShiftStatus(analysis.plusDigit).match(/OVER|EVEN/) ? "text-green-400 border-green-500/20" : "text-red-400 border-red-500/20"
+                  getShiftStatus(analysis.plusDigit).match(/OVER|EVEN/) ? "text-green-400 border-green-500/20" :
+                  getShiftStatus(analysis.plusDigit) === 'NEUTRAL' ? "text-muted-foreground border-white/10" :
+                  "text-red-400 border-red-500/20"
                 )}>
                   {getShiftStatus(analysis.plusDigit)}
                 </Badge>
@@ -216,7 +198,9 @@ export function PriceAnalysisPanel() {
                 </span>
                 <Badge variant="outline" className={cn(
                   "text-[7px] md:text-[8px] font-black uppercase px-1 h-3 md:h-4",
-                  getShiftStatus(analysis.minusDigit).match(/OVER|EVEN/) ? "text-green-400 border-green-500/20" : "text-red-400 border-red-500/20"
+                  getShiftStatus(analysis.minusDigit).match(/OVER|EVEN/) ? "text-green-400 border-green-500/20" :
+                  getShiftStatus(analysis.minusDigit) === 'NEUTRAL' ? "text-muted-foreground border-white/10" :
+                  "text-red-400 border-red-500/20"
                 )}>
                   {getShiftStatus(analysis.minusDigit)}
                 </Badge>

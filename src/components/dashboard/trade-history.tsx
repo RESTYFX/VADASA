@@ -1,7 +1,7 @@
 
 "use client";
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useDeriv } from '@/components/deriv-provider';
 import { 
   Table, 
@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { 
   History, 
+  Timer,
   Trash2
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -25,7 +26,27 @@ interface TradeHistoryProps {
 }
 
 export function TradeHistory({ className }: TradeHistoryProps) {
-  const { history, clearHistory } = useDeriv();
+  const { history, clearHistory, tradeTimer, isTradingActive } = useDeriv();
+  const [now, setNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (tradeTimer.startedAt === null) return;
+    setNow(Date.now());
+    const interval = setInterval(() => {
+      setNow(Date.now());
+    }, 500);
+    return () => clearInterval(interval);
+  }, [tradeTimer.startedAt]);
+
+  const elapsedMs = tradeTimer.accumulatedMs + (tradeTimer.startedAt !== null ? Math.max(0, now - tradeTimer.startedAt) : 0);
+
+  const formatDuration = (ms: number) => {
+    const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    return [hours, minutes, seconds].map((n) => String(n).padStart(2, '0')).join(':');
+  };
 
   const realHistory = (history || []).filter(t => t && !t.is_virtual_trade && t.status !== 'nil');
   const wins = realHistory.filter(t => t.status === 'won').length;
@@ -114,6 +135,26 @@ export function TradeHistory({ className }: TradeHistoryProps) {
             {netProfit > 0 ? '+' : ''}{Number(netProfit).toFixed(2)}
           </span>
         </div>
+      </div>
+
+      <div className="px-3 py-1.5 border-b border-white/5 flex items-center justify-between bg-white/[0.03]">
+        <div className="flex items-center gap-1.5">
+          <Timer className={cn("w-3 h-3", isTradingActive ? "text-green-400" : "text-muted-foreground")} />
+          <span className="text-[7px] font-black uppercase tracking-wider text-muted-foreground">
+            Trade Timer
+          </span>
+          {isTradingActive && (
+            <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+          )}
+        </div>
+        <span
+          className={cn(
+            "text-[11px] font-code font-black tabular-nums tracking-wider",
+            isTradingActive ? "text-green-400" : elapsedMs > 0 ? "text-foreground" : "text-muted-foreground"
+          )}
+        >
+          {formatDuration(elapsedMs)}
+        </span>
       </div>
 
       {realHistory.length > 0 && (

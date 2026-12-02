@@ -97,6 +97,7 @@ export type StrategyParams = {
   magicMultiMarketEnabled: boolean;
   magicSelectedMarkets: string[];
   magicDominanceDiffThreshold: string;
+  magicAccuracyMode?: 'balanced' | 'high' | 'sniper';
   isN3MasterEnabled: boolean;
   dexTickCount: string;
   dexAnalysisMode: 'even_odd' | 'over_under';
@@ -253,7 +254,9 @@ export interface DerivContextType {
   highestPeakValue: number;
   resetDexPeak: () => void;
   addUpStep: number;
-  magicSignal: { type: string, text: string } | null;
+  magicSignal: { type: string; text: string; confidence?: number; barrier?: number } | null;
   savedTokens: SavedToken[];
   removeSavedToken: (token: string) => void;
+  tradeTimer: { accumulatedMs: number; startedAt: number | null };
+  isTradingActive: boolean;
 }
