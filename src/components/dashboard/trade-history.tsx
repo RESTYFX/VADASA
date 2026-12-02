@@ -33,6 +33,25 @@ export function TradeHistory({ className }: TradeHistoryProps) {
   
   const netProfit = Number(realHistory.reduce((acc, t) => acc + (Number(t.profit) || 0), 0));
 
+  const maxStake = realHistory.reduce((max, t) => {
+    const stakeVal = Number(t.stake) || 0;
+    return stakeVal > max ? stakeVal : max;
+  }, 0);
+
+  let currentLossStreak = 0;
+  let maxConsecutiveLosses = 0;
+  for (let i = realHistory.length - 1; i >= 0; i--) {
+    const t = realHistory[i];
+    if (t.status === 'lost') {
+      currentLossStreak += 1;
+      if (currentLossStreak > maxConsecutiveLosses) {
+        maxConsecutiveLosses = currentLossStreak;
+      }
+    } else if (t.status === 'won') {
+      currentLossStreak = 0;
+    }
+  }
+
   const formatContractType = (type: string) => {
     if (!type) return 'STRK';
     const clean = String(type).toUpperCase()
@@ -67,6 +86,8 @@ export function TradeHistory({ className }: TradeHistoryProps) {
             variant="ghost" 
             size="sm" 
             onClick={clearHistory}
+            aria-label="Clear Trade History"
+            title="Clear Trade History"
             className="h-5 px-1 text-[7px] font-black uppercase tracking-widest text-muted-foreground hover:text-red-500 transition-colors"
           >
             <Trash2 className="w-2 h-2 mr-1" />
@@ -94,6 +115,23 @@ export function TradeHistory({ className }: TradeHistoryProps) {
           </span>
         </div>
       </div>
+
+      {realHistory.length > 0 && (
+        <div className="grid grid-cols-2 divide-x divide-white/5 border-b border-white/5 bg-white/[0.02]">
+          <div className="px-2 py-1.5 flex flex-col items-center justify-center">
+            <span className="text-[6px] font-black uppercase text-amber-400 tracking-tighter leading-none mb-0.5">Max Stake</span>
+            <span className="text-[10px] font-code font-black tabular-nums text-foreground">
+              {maxStake.toFixed(2)}
+            </span>
+          </div>
+          <div className="px-2 py-1.5 flex flex-col items-center justify-center">
+            <span className="text-[6px] font-black uppercase text-red-400 tracking-tighter leading-none mb-0.5">Max Consec. Losses</span>
+            <span className="text-[10px] font-code font-black tabular-nums text-red-400">
+              {maxConsecutiveLosses}
+            </span>
+          </div>
+        </div>
+      )}
 
       <ScrollArea className="flex-1 w-full overflow-hidden">
         <Table className="w-full table-fixed">

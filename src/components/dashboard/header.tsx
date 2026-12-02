@@ -7,7 +7,7 @@ import { MarketSelector } from './market-selector';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { LogOut, Zap, ShieldCheck, RefreshCw, Timer, BookmarkCheck, WifiOff, AlertTriangle } from 'lucide-react';
+import { LogOut, Zap, ShieldCheck, RefreshCw, Timer, BookmarkCheck } from 'lucide-react';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
@@ -20,10 +20,6 @@ export function Header() {
     switchAccount,
     isConnected,
     isReconnecting,
-    networkGlitch,
-    networkStrength,
-    networkLatencyMs,
-    networkQuality,
     refreshCountdown,
     sessionProtocol,
     setSaveSettingsEnabled,
@@ -123,95 +119,16 @@ export function Header() {
               <h1 className="text-xl font-black tracking-tight text-primary uppercase italic select-none hidden xl:block leading-none">
                 Alchemist
               </h1>
-              {!isConnected ? (
+              {!isConnected && (
                 <span className="hidden sm:block text-[8px] font-black text-red-500 uppercase tracking-widest animate-pulse mt-0.5 whitespace-nowrap">
                   WebSocket Disconnected
                 </span>
-              ) : networkGlitch ? (
-                <span className="hidden sm:block text-[8px] font-black text-amber-400 uppercase tracking-widest animate-pulse mt-0.5 whitespace-nowrap">
-                  Network Glitch
-                </span>
-              ) : null}
+              )}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 md:gap-2.5 lg:gap-4 min-w-0 justify-end">
-          {/* Live Network Strength Indicator (Mobile & Desktop) */}
-          {(() => {
-            const activeBars = !isConnected
-              ? 0
-              : networkStrength >= 80
-                ? 4
-                : networkStrength >= 60
-                  ? 3
-                  : networkStrength >= 35
-                    ? 2
-                    : 1;
-            const barColor = !isConnected
-              ? 'bg-red-500'
-              : networkGlitch || networkQuality === 'poor'
-                ? 'bg-red-500'
-                : networkQuality === 'fair'
-                  ? 'bg-amber-400'
-                  : 'bg-emerald-500';
-            const pillColor = !isConnected
-              ? 'bg-red-500/15 border-red-500/40 text-red-400'
-              : networkGlitch
-                ? 'bg-amber-500/15 border-amber-500/40 text-amber-400'
-                : 'bg-white/5 border-white/10 text-foreground';
-
-            return (
-              <div
-                title={
-                  !isConnected
-                    ? 'WebSocket Disconnected — waiting for network to auto-refresh'
-                    : `Network Strength: ${networkStrength}% (${networkLatencyMs ?? '--'}ms)`
-                }
-                aria-label={
-                  !isConnected
-                    ? 'WebSocket Disconnected'
-                    : `Network Strength ${networkStrength}%`
-                }
-                className={cn(
-                  'flex items-center gap-1 md:gap-1.5 h-9 md:h-10 px-1.5 md:px-2.5 rounded-lg border shrink-0 transition-colors',
-                  pillColor
-                )}
-              >
-                {!isConnected ? (
-                  <WifiOff className="w-3.5 h-3.5 text-red-400 shrink-0 animate-pulse" />
-                ) : networkGlitch ? (
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 animate-pulse" />
-                ) : (
-                  <div className="flex items-end gap-[2px] h-3.5 shrink-0" aria-hidden="true">
-                    {[1, 2, 3, 4].map((bar) => (
-                      <span
-                        key={bar}
-                        className={cn(
-                          'w-[3px] rounded-sm transition-all',
-                          bar === 1 && 'h-1.5',
-                          bar === 2 && 'h-2',
-                          bar === 3 && 'h-2.5',
-                          bar === 4 && 'h-3.5',
-                          bar <= activeBars ? barColor : 'bg-white/15'
-                        )}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                <span className="font-code tabular-nums text-[10px] md:text-[11px] font-black leading-none whitespace-nowrap">
-                  {!isConnected ? 'OFF' : `${networkStrength}%`}
-                </span>
-                {isConnected && networkLatencyMs !== null && (
-                  <span className="hidden lg:inline font-code tabular-nums text-[10px] text-muted-foreground leading-none whitespace-nowrap">
-                    {networkLatencyMs}ms
-                  </span>
-                )}
-              </div>
-            );
-          })()}
-
           {!isConnected && refreshCountdown !== null && (
             <Badge variant="destructive" className="hidden xl:flex bg-red-500/20 text-red-400 border-red-500/30 text-[9px] font-black uppercase tracking-widest px-2.5 py-1 items-center gap-1.5 shrink-0">
               <Timer className="w-3 h-3 animate-pulse" />
@@ -219,10 +136,10 @@ export function Header() {
             </Badge>
           )}
 
-          {isReconnecting && isConnected && !networkGlitch && (
+          {isReconnecting && !isConnected && (
             <Badge variant="outline" className="hidden sm:flex border-primary/20 text-primary text-[9px] font-black uppercase tracking-widest px-3 py-1 items-center gap-2 shrink-0">
               <RefreshCw className="w-3 h-3 animate-spin" />
-              Syncing Link...
+              Reconnecting...
             </Badge>
           )}
 

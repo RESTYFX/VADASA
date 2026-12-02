@@ -116,41 +116,56 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const currentMartingaleLevelRef = useRef(currentMartingaleLevel);
   const consecutiveVirtualLossesRef = useRef(consecutiveVirtualLosses);
   const isHuntingInRealRef = useRef(isHuntingInReal);
+  const isConnectedRef = useRef(isConnected);
 
   const RECOVERY_SNAPSHOT_KEY = 'deriv_recovery_snapshot';
+  const TRADE_HISTORY_STORAGE_KEY = 'deriv_trade_history';
+  const LIVE_TRADING_STATE_KEY = 'deriv_live_trading_state';
+
+  const buildLiveTradingSnapshot = useCallback(() => {
+    const currentAuth = authStateRef.current;
+    const activeAcc = currentAuth.accounts[currentAuth.activeAccountIndex];
+    return {
+      savedAt: Date.now(),
+      selectedSymbol: selectedSymbolRef.current,
+      activeRobotId: activeRobotIdRef.current,
+      strategyType: strategyTypeRef.current,
+      strategyParams: strategyParamsRef.current,
+      executionSettings: settingsRef.current,
+      isBotEnabled: isBotEnabledRef.current,
+      isHunterEnabled: isHunterEnabledRef.current,
+      isMonitoring: isMonitoringRef.current,
+      isMonitoringDex: isMonitoringDexRef.current,
+      currentMartingaleLevel: currentMartingaleLevelRef.current,
+      consecutiveRealLosses: consecutiveRealLossesRef.current,
+      isVirtualShifted: isVirtualShiftedRef.current,
+      consecutiveVirtualLosses: consecutiveVirtualLossesRef.current,
+      isHuntingInReal: isHuntingInRealRef.current,
+      activeAccountIndex: currentAuth.activeAccountIndex,
+      activeAccountId: activeAcc?.account_id,
+    };
+  }, []);
 
   const writeRecoverySnapshot = useCallback(() => {
     if (typeof window === 'undefined') return;
     try {
-      const currentAuth = authStateRef.current;
-      const activeAcc = currentAuth.accounts[currentAuth.activeAccountIndex];
-      const snapshot = {
-        savedAt: Date.now(),
-        selectedSymbol: selectedSymbolRef.current,
-        activeRobotId: activeRobotIdRef.current,
-        strategyType: strategyTypeRef.current,
-        strategyParams: strategyParamsRef.current,
-        executionSettings: settingsRef.current,
-        isBotEnabled: isBotEnabledRef.current,
-        isHunterEnabled: isHunterEnabledRef.current,
-        isMonitoring: isMonitoringRef.current,
-        isMonitoringDex: isMonitoringDexRef.current,
-        currentMartingaleLevel: currentMartingaleLevelRef.current,
-        consecutiveRealLosses: consecutiveRealLossesRef.current,
-        isVirtualShifted: isVirtualShiftedRef.current,
-        consecutiveVirtualLosses: consecutiveVirtualLossesRef.current,
-        isHuntingInReal: isHuntingInRealRef.current,
-        activeAccountIndex: currentAuth.activeAccountIndex,
-        activeAccountId: activeAcc?.account_id,
-        history: historyRef.current.slice(0, 50).map((t) =>
-          t.status === 'open' ? { ...t, status: 'nil' as const } : t
-        ),
-      };
-      sessionStorage.setItem(RECOVERY_SNAPSHOT_KEY, JSON.stringify(snapshot));
+      const liveSnapshot = buildLiveTradingSnapshot();
+      const normalizedHistory = historyRef.current.slice(0, 500).map((t) =>
+        t.status === 'open' ? { ...t, status: 'nil' as const } : t
+      );
+      localStorage.setItem(TRADE_HISTORY_STORAGE_KEY, JSON.stringify(normalizedHistory));
+      localStorage.setItem(LIVE_TRADING_STATE_KEY, JSON.stringify(liveSnapshot));
+      sessionStorage.setItem(
+        RECOVERY_SNAPSHOT_KEY,
+        JSON.stringify({
+          ...liveSnapshot,
+          history: normalizedHistory,
+        })
+      );
     } catch (err) {
       console.error('Failed to write recovery snapshot:', err);
     }
-  }, []);
+  }, [buildLiveTradingSnapshot]);
 
   const updateNetworkMetricsFromLatency = useCallback((latencyMs: number, glitchDetected: boolean = false) => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -279,6 +294,17 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       };
       setAuthState(nextAuth);
       localStorage.setItem('deriv_auth', JSON.stringify(nextAuth));
+      try {
+        const rawLive = localStorage.getItem(LIVE_TRADING_STATE_KEY);
+        if (rawLive) {
+          const parsedLive = JSON.parse(rawLive);
+          localStorage.setItem(LIVE_TRADING_STATE_KEY, JSON.stringify({
+            ...parsedLive,
+            activeAccountIndex: index,
+            activeAccountId: acc.account_id,
+          }));
+        }
+      } catch {}
       if (sessionProtocol.isSaveSettingsEnabled) {
         writeSavedSettingsSnapshot({ auth: nextAuth });
       }
@@ -362,6 +388,16 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     isHuntingInRealRef.current = isHuntingInReal;
   }, [isHuntingInReal]);
+
+  useEffect(() => {
+    isConnectedRef.current = isConnected;
+    if (!isConnected) {
+      lastDexEpochRef.current = null;
+      lastDigitMatchEpochRef.current = null;
+      lastAiTradeEpochRef.current = null;
+      lastMagicBoxEpochRef.current = null;
+    }
+  }, [isConnected]);
 
   const handleSelfSettlement = useCallback((tick: Tick) => {
     const pendingTrades = pendingTradesRef.current;
@@ -515,14 +551,16 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const processHistoricalData = useCallback((prices: number[]) => {
     if (prices.length === 0) return;
     setIsAnalyzingDex(true);
-    const mode = strategyParams.dexAnalysisMode || 'even_odd';
-    const parsedBarrier = parseInt(strategyParams.dexBarrier ?? '4', 10);
+    const currentParams = strategyParamsRef.current;
+    const activeSym = selectedSymbolRef.current;
+    const mode = currentParams.dexAnalysisMode || 'even_odd';
+    const parsedBarrier = parseInt(currentParams.dexBarrier ?? '4', 10);
     const barrier = Number.isNaN(parsedBarrier) ? 4 : Math.max(0, Math.min(8, parsedBarrier));
     const underBarrier = 9 - barrier;
-    const minLen = parseInt(strategyParams.dexPatternMinLen || '2', 10);
-    const maxLen = Math.min(parseInt(strategyParams.dexPatternMaxLen || '4', 10), 8);
+    const minLen = parseInt(currentParams.dexPatternMinLen || '2', 10);
+    const maxLen = Math.min(parseInt(currentParams.dexPatternMaxLen || '4', 10), 8);
     
-    const digits = prices.map(p => getDigit(p, selectedSymbol));
+    const digits = prices.map(p => getDigit(p, activeSym));
     const symbols = digits.map(d => {
       if (mode === 'even_odd') return d % 2 === 0 ? 'E' : 'O';
       return d > barrier ? 'H' : 'L';
@@ -582,6 +620,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     });
     setIsAnalyzingDex(false);
   }, [strategyParams.dexAnalysisMode, strategyParams.dexBarrier, strategyParams.dexPatternMinLen, strategyParams.dexPatternMaxLen, selectedSymbol]);
+
+  const processHistoricalDataRef = useRef(processHistoricalData);
+  useEffect(() => {
+    processHistoricalDataRef.current = processHistoricalData;
+  }, [processHistoricalData]);
 
   const connect = useCallback(async (accountId: string, options?: { silent?: boolean }) => {
     if (ws.current) {
@@ -720,9 +763,12 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
         const sym = selectedSymbolRef.current;
         socket.send(JSON.stringify({ balance: 1, subscribe: 1 }));
-        socket.send(JSON.stringify({ active_symbols: 'brief' }));
-        socket.send(JSON.stringify({ ticks_history: sym, adjust_start_time: 1, count: 1000, end: 'latest', style: 'ticks' }));
-        socket.send(JSON.stringify({ ticks: sym, subscribe: 1 }));
+        socket.send(JSON.stringify({ ticks_history: sym, adjust_start_time: 1, count: 1000, end: 'latest', style: 'ticks', subscribe: 1 }));
+        setTimeout(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ active_symbols: 'brief' }));
+          }
+        }, 400);
       };
 
       socket.onmessage = (msg) => {
@@ -731,13 +777,47 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         try {
           data = JSON.parse(msg.data);
         } catch (parseErr) {
-          console.error('Deriv WebSocket message parse error:', parseErr);
+          console.warn('Deriv WebSocket message parse error:', parseErr);
           return;
         }
 
         if (data.error) {
-          console.error('Deriv WebSocket API error:', data.error);
-          toast({ variant: "destructive", title: "Stream Error", description: data.error.message || 'Deriv stream fault' });
+          const errCode = data.error?.code;
+          const errMsg = data.error?.message || 'Deriv stream fault';
+          const isPingError = data.msg_type === 'ping' || Boolean(data.echo_req?.ping);
+
+          if (isPingError) {
+            pingSentAtRef.current = null;
+          }
+
+          if (errCode === 'RequestTimeout' || errCode === 'RateLimit' || errCode === 'AlreadySubscribed') {
+            console.warn('Deriv WebSocket transient notice:', data.error);
+            if (errCode === 'RequestTimeout') {
+              updateNetworkMetricsFromLatency(1200, true);
+              // Retry ticks_history once with lighter batch if initial 1000-tick request timed out
+              const timedOutSym = data.echo_req?.ticks_history;
+              const prevCount = Number(data.echo_req?.count || 1000);
+              if (timedOutSym && prevCount > 300 && socket.readyState === WebSocket.OPEN) {
+                setTimeout(() => {
+                  if (socket.readyState === WebSocket.OPEN && timedOutSym === selectedSymbolRef.current) {
+                    socket.send(JSON.stringify({
+                      ticks_history: timedOutSym,
+                      adjust_start_time: 1,
+                      count: 300,
+                      end: 'latest',
+                      style: 'ticks',
+                      subscribe: 1,
+                    }));
+                  }
+                }, 1500);
+              }
+            }
+            setIsAuthorizing(false);
+            return;
+          }
+
+          console.warn('Deriv WebSocket API error:', data.error);
+          toast({ variant: "destructive", title: "Stream Error", description: errMsg });
           setIsAuthorizing(false);
           return;
         }
@@ -787,7 +867,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
               id: `hist-${times ? times[i] : i}`
             })).reverse();
             setCurrentTicks(historicalTicks);
-            processHistoricalData(prices);
+            processHistoricalDataRef.current(prices);
           }
         }
 
@@ -873,8 +953,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     if (!ws.current || ws.current.readyState !== WebSocket.OPEN) return;
     setCurrentTicks([]);
     ws.current.send(JSON.stringify({ forget_all: 'ticks' }));
-    ws.current.send(JSON.stringify({ ticks_history: selectedSymbol, adjust_start_time: 1, count: 1000, end: 'latest', style: 'ticks' }));
-    ws.current.send(JSON.stringify({ ticks: selectedSymbol, subscribe: 1 }));
+    ws.current.send(JSON.stringify({ ticks_history: selectedSymbol, adjust_start_time: 1, count: 1000, end: 'latest', style: 'ticks', subscribe: 1 }));
   }, [selectedSymbol]);
 
   const fetchHistoricalData = (count: number) => {
@@ -941,7 +1020,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     }
 
     const account = authState.accounts[authState.activeAccountIndex];
-    if (!account || isUnloadingRef.current) return null;
+    if (!account || isUnloadingRef.current || !isConnectedRef.current) return null;
 
     const payload = JSON.stringify({
       account_id: account.account_id,
@@ -1041,7 +1120,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       lastDexEpochRef.current = null;
       return;
     }
-    if (!historicalAnalysis || historicalAnalysis.discoveredPatterns.length === 0 || isAutoTrading || pendingTradesRef.current.length > 0) return;
+    if (!isConnected || !historicalAnalysis || historicalAnalysis.discoveredPatterns.length === 0 || isAutoTrading || pendingTradesRef.current.length > 0) return;
     const bestPattern = historicalAnalysis.discoveredPatterns[0];
     const len = bestPattern.sequence.length;
     if (currentTicks.length < len) return;
@@ -1086,7 +1165,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         setIsAutoTrading(false);
       });
     }
-  }, [currentTicks, isMonitoringDex, historicalAnalysis, isAutoTrading, strategyParams.dexAnalysisMode, strategyParams.dexBarrier, selectedSymbol, placeTrade]);
+  }, [currentTicks, isConnected, isMonitoringDex, historicalAnalysis, isAutoTrading, strategyParams.dexAnalysisMode, strategyParams.dexBarrier, selectedSymbol, placeTrade]);
 
   const login = async (pat: string, mode: 'pat' | 'api', remember: boolean = false) => {
     setIsAuthorizing(true);
@@ -1278,6 +1357,22 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           if (savedExec && !savedPrefs?.executionSettings) setExecutionSettings({ ...DEFAULT_EXECUTION_SETTINGS, ...JSON.parse(savedExec) });
         }
 
+        // Always restore persisted Trade History unless user clicked Clear Trade History
+        let restoredHistory: TradeHistoryItem[] = [];
+        try {
+          const rawHistory = localStorage.getItem(TRADE_HISTORY_STORAGE_KEY);
+          if (rawHistory) {
+            const parsedHist = JSON.parse(rawHistory);
+            if (Array.isArray(parsedHist)) {
+              restoredHistory = parsedHist.map((t: TradeHistoryItem) =>
+                t && t.status === 'open' ? { ...t, status: 'nil' as const } : t
+              );
+            }
+          }
+        } catch (histErr) {
+          console.error('Failed to restore trade history:', histErr);
+        }
+
         const rawRecovery = sessionStorage.getItem(RECOVERY_SNAPSHOT_KEY);
         let recoverySnapshot: any = null;
         if (rawRecovery) {
@@ -1292,71 +1387,94 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           sessionStorage.removeItem(RECOVERY_SNAPSHOT_KEY);
         }
 
-        if (recoverySnapshot) {
-          if (recoverySnapshot.selectedSymbol) {
-            setSelectedSymbol(recoverySnapshot.selectedSymbol);
-            selectedSymbolRef.current = recoverySnapshot.selectedSymbol;
+        // Also check continuous live trading snapshot so Start Trading never turns off on any refresh
+        let liveTradingSnapshot: any = null;
+        try {
+          const rawLive = localStorage.getItem(LIVE_TRADING_STATE_KEY);
+          if (rawLive) {
+            const parsedLive = JSON.parse(rawLive);
+            if (parsedLive && (parsedLive.isMonitoring || parsedLive.isMonitoringDex)) {
+              liveTradingSnapshot = parsedLive;
+            }
           }
-          if (recoverySnapshot.activeRobotId) {
-            setActiveRobotId(recoverySnapshot.activeRobotId);
-            activeRobotIdRef.current = recoverySnapshot.activeRobotId;
+        } catch (liveErr) {
+          console.error('Failed to parse live trading state:', liveErr);
+        }
+
+        const activeSnapshot = recoverySnapshot || liveTradingSnapshot;
+
+        if (restoredHistory.length > 0) {
+          setHistory(restoredHistory);
+          historyRef.current = restoredHistory;
+        } else if (Array.isArray(recoverySnapshot?.history) && recoverySnapshot.history.length > 0) {
+          const normalized = recoverySnapshot.history.map((t: TradeHistoryItem) =>
+            t && t.status === 'open' ? { ...t, status: 'nil' as const } : t
+          );
+          setHistory(normalized);
+          historyRef.current = normalized;
+        }
+
+        if (activeSnapshot) {
+          if (activeSnapshot.selectedSymbol) {
+            setSelectedSymbol(activeSnapshot.selectedSymbol);
+            selectedSymbolRef.current = activeSnapshot.selectedSymbol;
           }
-          if (recoverySnapshot.strategyType) {
-            setStrategyType(recoverySnapshot.strategyType);
-            strategyTypeRef.current = recoverySnapshot.strategyType;
+          if (activeSnapshot.activeRobotId) {
+            setActiveRobotId(activeSnapshot.activeRobotId);
+            activeRobotIdRef.current = activeSnapshot.activeRobotId;
           }
-          if (recoverySnapshot.strategyParams) {
-            const mergedParams = { ...DEFAULT_STRATEGY_PARAMS, ...recoverySnapshot.strategyParams };
+          if (activeSnapshot.strategyType) {
+            setStrategyType(activeSnapshot.strategyType);
+            strategyTypeRef.current = activeSnapshot.strategyType;
+          }
+          if (activeSnapshot.strategyParams) {
+            const mergedParams = { ...DEFAULT_STRATEGY_PARAMS, ...activeSnapshot.strategyParams };
             setStrategyParams(mergedParams);
             strategyParamsRef.current = mergedParams;
           }
-          if (recoverySnapshot.executionSettings) {
-            const mergedExec = { ...DEFAULT_EXECUTION_SETTINGS, ...recoverySnapshot.executionSettings };
+          if (activeSnapshot.executionSettings) {
+            const mergedExec = { ...DEFAULT_EXECUTION_SETTINGS, ...activeSnapshot.executionSettings };
             setExecutionSettings(mergedExec);
             settingsRef.current = mergedExec;
           }
-          if (typeof recoverySnapshot.isBotEnabled === 'boolean') setIsBotEnabled(recoverySnapshot.isBotEnabled);
-          if (typeof recoverySnapshot.isHunterEnabled === 'boolean') setIsHunterEnabled(recoverySnapshot.isHunterEnabled);
-          if (typeof recoverySnapshot.currentMartingaleLevel === 'number') {
-            setCurrentMartingaleLevel(recoverySnapshot.currentMartingaleLevel);
-            currentMartingaleLevelRef.current = recoverySnapshot.currentMartingaleLevel;
+          if (typeof activeSnapshot.isBotEnabled === 'boolean') setIsBotEnabled(activeSnapshot.isBotEnabled);
+          if (typeof activeSnapshot.isHunterEnabled === 'boolean') setIsHunterEnabled(activeSnapshot.isHunterEnabled);
+          if (typeof activeSnapshot.currentMartingaleLevel === 'number') {
+            setCurrentMartingaleLevel(activeSnapshot.currentMartingaleLevel);
+            currentMartingaleLevelRef.current = activeSnapshot.currentMartingaleLevel;
           }
-          if (typeof recoverySnapshot.consecutiveRealLosses === 'number') {
-            setConsecutiveRealLosses(recoverySnapshot.consecutiveRealLosses);
-            consecutiveRealLossesRef.current = recoverySnapshot.consecutiveRealLosses;
+          if (typeof activeSnapshot.consecutiveRealLosses === 'number') {
+            setConsecutiveRealLosses(activeSnapshot.consecutiveRealLosses);
+            consecutiveRealLossesRef.current = activeSnapshot.consecutiveRealLosses;
           }
-          if (typeof recoverySnapshot.isVirtualShifted === 'boolean') {
-            setIsVirtualShifted(recoverySnapshot.isVirtualShifted);
-            isVirtualShiftedRef.current = recoverySnapshot.isVirtualShifted;
+          if (typeof activeSnapshot.isVirtualShifted === 'boolean') {
+            setIsVirtualShifted(activeSnapshot.isVirtualShifted);
+            isVirtualShiftedRef.current = activeSnapshot.isVirtualShifted;
           }
-          if (typeof recoverySnapshot.consecutiveVirtualLosses === 'number') {
-            setConsecutiveVirtualLosses(recoverySnapshot.consecutiveVirtualLosses);
-            consecutiveVirtualLossesRef.current = recoverySnapshot.consecutiveVirtualLosses;
+          if (typeof activeSnapshot.consecutiveVirtualLosses === 'number') {
+            setConsecutiveVirtualLosses(activeSnapshot.consecutiveVirtualLosses);
+            consecutiveVirtualLossesRef.current = activeSnapshot.consecutiveVirtualLosses;
           }
-          if (typeof recoverySnapshot.isHuntingInReal === 'boolean') {
-            setIsHuntingInReal(recoverySnapshot.isHuntingInReal);
-            isHuntingInRealRef.current = recoverySnapshot.isHuntingInReal;
+          if (typeof activeSnapshot.isHuntingInReal === 'boolean') {
+            setIsHuntingInReal(activeSnapshot.isHuntingInReal);
+            isHuntingInRealRef.current = activeSnapshot.isHuntingInReal;
           }
-          if (Array.isArray(recoverySnapshot.history)) {
-            setHistory(recoverySnapshot.history);
-            historyRef.current = recoverySnapshot.history;
+          if (typeof activeSnapshot.isMonitoring === 'boolean') {
+            setIsMonitoring(activeSnapshot.isMonitoring);
+            isMonitoringRef.current = activeSnapshot.isMonitoring;
           }
-          if (typeof recoverySnapshot.isMonitoring === 'boolean') {
-            setIsMonitoring(recoverySnapshot.isMonitoring);
-            isMonitoringRef.current = recoverySnapshot.isMonitoring;
-          }
-          if (typeof recoverySnapshot.isMonitoringDex === 'boolean') {
-            setIsMonitoringDex(recoverySnapshot.isMonitoringDex);
-            isMonitoringDexRef.current = recoverySnapshot.isMonitoringDex;
+          if (typeof activeSnapshot.isMonitoringDex === 'boolean') {
+            setIsMonitoringDex(activeSnapshot.isMonitoringDex);
+            isMonitoringDexRef.current = activeSnapshot.isMonitoringDex;
           }
         }
 
         if (savedAuth) {
           const parsedAuth = JSON.parse(savedAuth);
           if (parsedAuth.isLoggedIn && parsedAuth.accounts?.length > 0) {
-            const targetAccId = recoverySnapshot?.activeAccountId || (proto.isSaveSettingsEnabled ? savedPrefs?.activeAccountId : undefined);
-            const targetAccIdx = typeof recoverySnapshot?.activeAccountIndex === 'number'
-              ? recoverySnapshot.activeAccountIndex
+            const targetAccId = activeSnapshot?.activeAccountId || (proto.isSaveSettingsEnabled ? savedPrefs?.activeAccountId : undefined);
+            const targetAccIdx = typeof activeSnapshot?.activeAccountIndex === 'number'
+              ? activeSnapshot.activeAccountIndex
               : (proto.isSaveSettingsEnabled ? savedPrefs?.activeAccountIndex : undefined);
 
             if (targetAccId || typeof targetAccIdx === 'number') {
@@ -1621,6 +1739,67 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authState.isLoggedIn, isConnected, isInitializing, isAuthorizing, connect, getSessionToken, writeRecoverySnapshot]);
 
+  // Continuously persist trade history until user clicks Clear Trade History
+  useEffect(() => {
+    if (!isInitializing && typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(TRADE_HISTORY_STORAGE_KEY, JSON.stringify(history.slice(0, 500)));
+      } catch (err) {
+        console.error('Failed to persist trade history:', err);
+      }
+    }
+  }, [history, isInitializing]);
+
+  // Continuously persist live trading state so Start Trading and martingale/shift progress survive any refresh
+  useEffect(() => {
+    if (!isInitializing && authState.isLoggedIn && typeof window !== 'undefined') {
+      try {
+        const activeAcc = authState.accounts[authState.activeAccountIndex];
+        localStorage.setItem(
+          LIVE_TRADING_STATE_KEY,
+          JSON.stringify({
+            savedAt: Date.now(),
+            selectedSymbol,
+            activeRobotId,
+            strategyType,
+            strategyParams,
+            executionSettings,
+            isBotEnabled,
+            isHunterEnabled,
+            isMonitoring,
+            isMonitoringDex,
+            currentMartingaleLevel,
+            consecutiveRealLosses,
+            isVirtualShifted,
+            consecutiveVirtualLosses,
+            isHuntingInReal,
+            activeAccountIndex: authState.activeAccountIndex,
+            activeAccountId: activeAcc?.account_id,
+          })
+        );
+      } catch (err) {
+        console.error('Failed to persist live trading state:', err);
+      }
+    }
+  }, [
+    isInitializing,
+    authState,
+    selectedSymbol,
+    activeRobotId,
+    strategyType,
+    strategyParams,
+    executionSettings,
+    isBotEnabled,
+    isHunterEnabled,
+    isMonitoring,
+    isMonitoringDex,
+    currentMartingaleLevel,
+    consecutiveRealLosses,
+    isVirtualShifted,
+    consecutiveVirtualLosses,
+    isHuntingInReal,
+  ]);
+
   useEffect(() => {
     if (!isInitializing) {
       localStorage.setItem('deriv_auth', JSON.stringify(authState));
@@ -1679,7 +1858,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   }, [isMonitoring]);
 
   useEffect(() => {
-    if (!isMonitoring || activeRobotId !== 'digit_match' || isAutoTrading || pendingTradesRef.current.length > 0) return;
+    if (!isConnected || !isMonitoring || activeRobotId !== 'digit_match' || isAutoTrading || pendingTradesRef.current.length > 0) return;
     if (currentTicks.length === 0) return;
 
     const latestTick = currentTicks[0];
@@ -1734,6 +1913,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         setIsAutoTrading(false);
       });
   }, [
+    isConnected,
     isMonitoring,
     activeRobotId,
     isAutoTrading,
@@ -1750,7 +1930,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   useEffect(() => {
-    if (!isMonitoring || activeRobotId !== 'ai_trade' || isAutoTrading || pendingTradesRef.current.length > 0) return;
+    if (!isConnected || !isMonitoring || activeRobotId !== 'ai_trade' || isAutoTrading || pendingTradesRef.current.length > 0) return;
     if (currentTicks.length === 0) return;
 
     const latestTick = currentTicks[0];
@@ -1784,6 +1964,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         setIsAutoTrading(false);
       });
   }, [
+    isConnected,
     isMonitoring,
     activeRobotId,
     isAutoTrading,
@@ -1797,7 +1978,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   useEffect(() => {
-    if (!isMonitoring || activeRobotId !== 'magic_box' || !magicSignal || isAutoTrading || pendingTradesRef.current.length > 0) return;
+    if (!isConnected || !isMonitoring || activeRobotId !== 'magic_box' || !magicSignal || isAutoTrading || pendingTradesRef.current.length > 0) return;
     if (currentTicks.length === 0) return;
     const latestTick = currentTicks[0];
     const tickKey = latestTick.id || latestTick.epoch;
@@ -1814,7 +1995,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       console.error('Magic Box auto-trade error:', err);
       setIsAutoTrading(false);
     });
-  }, [magicSignal, isMonitoring, activeRobotId, isAutoTrading, currentTicks, strategyParams.overBarrier, strategyParams.underBarrier, placeTrade]);
+  }, [magicSignal, isConnected, isMonitoring, activeRobotId, isAutoTrading, currentTicks, strategyParams.overBarrier, strategyParams.underBarrier, placeTrade]);
 
   return (
     <DerivContext.Provider value={{ 
@@ -1833,7 +2014,13 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         if (t) pendingTradesRef.current = [t];
         else setIsAutoTrading(false);
       }, 
-      clearHistory: () => setHistory([]), 
+      clearHistory: () => {
+        setHistory([]);
+        historyRef.current = [];
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem(TRADE_HISTORY_STORAGE_KEY);
+        }
+      }, 
       isAutoTrading, isBotEnabled, setIsBotEnabled, isHunterEnabled, setIsHunterEnabled, 
       isMonitoring, setIsMonitoring, 
       stopBotSession: () => setIsAutoTrading(false), switchAccount, 

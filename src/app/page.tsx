@@ -10,7 +10,7 @@ import { SidebarProvider, SidebarInset } from '@/components/ui/sidebar';
 import { TickTape } from '@/components/dashboard/tick-tape';
 import { OverUnderBar } from '@/components/dashboard/over-under-bar';
 import { AdminView } from '@/components/admin/admin-view';
-import { Loader2, PartyPopper, ShieldAlert, WifiOff, AlertTriangle, RefreshCw } from 'lucide-react';
+import { Loader2, PartyPopper, ShieldAlert, WifiOff, RefreshCw } from 'lucide-react';
 import { AlertDialog, AlertDialogAction, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 
 // Isolated Robot Views
@@ -60,9 +60,6 @@ function AppContent() {
     terminalMessage,
     acknowledgeTerminalMessage,
     isConnected,
-    networkGlitch,
-    networkStrength,
-    networkLatencyMs,
     refreshCountdown,
   } = useDeriv();
 
@@ -86,47 +83,35 @@ function AppContent() {
         <SidebarNav />
         <SidebarInset className="flex flex-col min-w-0 overflow-hidden bg-background">
           <Header />
-          {(!isConnected || networkGlitch) && (
+          {!isConnected && (
             <div
               role="status"
               aria-live="polite"
-              className={
-                !isConnected
-                  ? "w-full border-b border-red-500/30 bg-red-500/10 px-3 md:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-red-400"
-                  : "w-full border-b border-amber-500/30 bg-amber-500/10 px-3 md:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-amber-400"
-              }
+              className="w-full border-b border-red-500/30 bg-red-500/10 px-3 md:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-red-400"
             >
               <div className="flex items-center gap-2 min-w-0">
-                {!isConnected ? (
-                  <WifiOff className="w-4 h-4 shrink-0 animate-pulse" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 shrink-0 animate-pulse" />
-                )}
+                <WifiOff className="w-4 h-4 shrink-0 animate-pulse" />
                 <div className="flex flex-col sm:flex-row sm:items-center sm:gap-2 min-w-0">
                   <span className="text-[11px] font-black uppercase tracking-wider whitespace-nowrap">
-                    {!isConnected ? 'WebSocket Disconnected' : 'Network Glitch Detected'}
+                    WebSocket Disconnected
                   </span>
                   <span className="text-[10px] font-medium opacity-85 truncate">
-                    {!isConnected
-                      ? (refreshCountdown !== null
-                          ? 'Network ceased — background auto-refresh active and will resume trading once restored.'
-                          : 'Persistent WebSocket mode — reconnecting stream without refreshing...')
-                      : `Weak/slow link (${networkStrength}% strength${networkLatencyMs !== null ? ` · ${networkLatencyMs}ms` : ''}). Keeping WebSocket connected...`}
+                    {refreshCountdown !== null
+                      ? 'Network ceased — background auto-refresh active and will resume trading once restored.'
+                      : 'Persistent WebSocket mode — reconnecting stream without refreshing...'}
                   </span>
                 </div>
               </div>
-              {!isConnected && (
-                <div className="flex items-center gap-1.5 text-[10px] font-code font-bold uppercase tracking-wider shrink-0">
-                  <RefreshCw className="w-3 h-3 animate-spin" />
-                  <span>
-                    {refreshCountdown === 0
-                      ? 'Checking network...'
-                      : refreshCountdown !== null
-                        ? `Auto-refresh check in ${refreshCountdown}s`
-                        : 'Reconnecting WebSocket...'}
-                  </span>
-                </div>
-              )}
+              <div className="flex items-center gap-1.5 text-[10px] font-code font-bold uppercase tracking-wider shrink-0">
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                <span>
+                  {refreshCountdown === 0
+                    ? 'Checking network...'
+                    : refreshCountdown !== null
+                      ? `Auto-refresh check in ${refreshCountdown}s`
+                      : 'Reconnecting WebSocket...'}
+                </span>
+              </div>
             </div>
           )}
           <main className="flex-1 p-3 md:p-8 max-w-7xl mx-auto w-full space-y-4 md:space-y-6 overflow-y-auto">
