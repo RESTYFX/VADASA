@@ -60,16 +60,27 @@ export function TradeHistory({ className }: TradeHistoryProps) {
   }, 0);
 
   let currentLossStreak = 0;
+  let currentStreakLossAmount = 0;
   let maxConsecutiveLosses = 0;
+  let maxConsecutiveLossAmount = 0;
   for (let i = realHistory.length - 1; i >= 0; i--) {
     const t = realHistory[i];
     if (t.status === 'lost') {
+      const lossVal =
+        t.profit !== undefined
+          ? Math.abs(Math.min(0, Number(t.profit))) || Math.abs(Number(t.stake) || 0)
+          : Math.abs(Number(t.stake) || 0);
       currentLossStreak += 1;
+      currentStreakLossAmount += lossVal;
       if (currentLossStreak > maxConsecutiveLosses) {
         maxConsecutiveLosses = currentLossStreak;
+        maxConsecutiveLossAmount = currentStreakLossAmount;
+      } else if (currentLossStreak === maxConsecutiveLosses) {
+        maxConsecutiveLossAmount = Math.max(maxConsecutiveLossAmount, currentStreakLossAmount);
       }
     } else if (t.status === 'won') {
       currentLossStreak = 0;
+      currentStreakLossAmount = 0;
     }
   }
 
@@ -158,17 +169,23 @@ export function TradeHistory({ className }: TradeHistoryProps) {
       </div>
 
       {realHistory.length > 0 && (
-        <div className="grid grid-cols-2 divide-x divide-white/5 border-b border-white/5 bg-white/[0.02]">
-          <div className="px-2 py-1.5 flex flex-col items-center justify-center">
+        <div className="grid grid-cols-3 divide-x divide-white/5 border-b border-white/5 bg-white/[0.02]">
+          <div className="px-1.5 py-1.5 flex flex-col items-center justify-center text-center">
             <span className="text-[6px] font-black uppercase text-amber-400 tracking-tighter leading-none mb-0.5">Max Stake</span>
             <span className="text-[10px] font-code font-black tabular-nums text-foreground">
               {maxStake.toFixed(2)}
             </span>
           </div>
-          <div className="px-2 py-1.5 flex flex-col items-center justify-center">
-            <span className="text-[6px] font-black uppercase text-red-400 tracking-tighter leading-none mb-0.5">Max Consec. Losses</span>
+          <div className="px-1.5 py-1.5 flex flex-col items-center justify-center text-center">
+            <span className="text-[6px] font-black uppercase text-red-400 tracking-tighter leading-none mb-0.5">Max Consec. Loss</span>
             <span className="text-[10px] font-code font-black tabular-nums text-red-400">
               {maxConsecutiveLosses}
+            </span>
+          </div>
+          <div className="px-1.5 py-1.5 flex flex-col items-center justify-center text-center">
+            <span className="text-[6px] font-black uppercase text-red-400 tracking-tighter leading-none mb-0.5">Consec. Loss Amt</span>
+            <span className="text-[10px] font-code font-black tabular-nums text-red-400">
+              {maxConsecutiveLossAmount > 0 ? `-${maxConsecutiveLossAmount.toFixed(2)}` : '0.00'}
             </span>
           </div>
         </div>

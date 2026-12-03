@@ -18,7 +18,7 @@ const FALLBACK_MARKETS: MarketSymbol[] = [
 ];
 
 const DEFAULT_STRATEGY_PARAMS: StrategyParams = { 
-  overBarrier: '4', underBarrier: '5', matchDigit: '0', differDigit: '0', differStrategy: 'static', differDigitsToTrade: '1,7', differEntryTriggers: '1,5,7', continuityContract: 'even_odd', continuityStrategy: 'continuous', continuityPattern1: '', continuityDirection1: 'even', continuityPattern2: '', continuityDirection2: 'odd', matchStrategy: 'scanner', matchDigitsToTrade: '0', matchEntryDigits: '1,5,3,4', matchEntryCount: '1', aiMissingDigitsCount: '3', aiScannerMode: 'over_under', aiGreaterCount: '4', aiLesserCount: '3', magicMultiMarketEnabled: false, magicSelectedMarkets: ['R_10', 'R_25', 'R_50', 'R_75', 'R_100'], magicDominanceDiffThreshold: '0', magicAccuracyMode: 'high', isN3MasterEnabled: false, dexTickCount: '1000', dexAnalysisMode: 'even_odd', dexPatternMinLen: '2', dexPatternMaxLen: '4', dexTargetStreak: '5', dexMatchDigit: '0', dexDirection: 'even', dexBarrier: '4', dexMatchPeakDigits: '1'
+  overBarrier: '4', underBarrier: '5', matchDigit: '0', differDigit: '0', differStrategy: 'static', differDigitsToTrade: '1,7', differEntryTriggers: '1,5,7', continuityContract: 'even_odd', continuityStrategy: 'continuous', continuityPattern1: '', continuityDirection1: 'even', continuityPattern2: '', continuityDirection2: 'odd', matchStrategy: 'scanner', matchDigitsToTrade: '0', matchEntryDigits: '1,5,3,4', matchEntryCount: '1', aiMissingDigitsCount: '3', aiScannerMode: 'over_under', aiGreaterCount: '4', aiLesserCount: '3', magicMultiMarketEnabled: false, magicSelectedMarkets: ['R_10', 'R_25', 'R_50', 'R_75', 'R_100'], magicDominanceDiffThreshold: '0', isN3MasterEnabled: false, dexTickCount: '1000', dexAnalysisMode: 'even_odd', dexPatternMinLen: '2', dexPatternMaxLen: '4', dexTargetStreak: '5', dexMatchDigit: '0', dexDirection: 'even', dexBarrier: '4', dexMatchPeakDigits: '1'
 };
 
 const DEFAULT_EXECUTION_SETTINGS: ExecutionSettings = {
@@ -1270,7 +1270,6 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       tickSample: executionSettings.tickSample,
       overBarrier: strategyParams.overBarrier,
       underBarrier: strategyParams.underBarrier,
-      accuracyMode: strategyParams.magicAccuracyMode || 'high',
       includeBacktest: false,
     });
     if (!result?.signal) return null;
@@ -1285,7 +1284,6 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     strategyType,
     strategyParams.overBarrier,
     strategyParams.underBarrier,
-    strategyParams.magicAccuracyMode,
     executionSettings.tickSample,
     selectedSymbol,
   ]);

@@ -97,7 +97,6 @@ export type StrategyParams = {
   magicMultiMarketEnabled: boolean;
   magicSelectedMarkets: string[];
   magicDominanceDiffThreshold: string;
-  magicAccuracyMode?: 'balanced' | 'high' | 'sniper';
   isN3MasterEnabled: boolean;
   dexTickCount: string;
   dexAnalysisMode: 'even_odd' | 'over_under';

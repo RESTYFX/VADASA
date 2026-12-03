@@ -100,46 +100,17 @@ export function MagicBoxControls() {
 
            <div className="space-y-4">
               <Label className="text-[10px] font-black uppercase text-accent flex items-center gap-1.5 tracking-wider">
-                <Zap className="w-3.5 h-3.5" /> Analysis Window &amp; Accuracy
+                <Zap className="w-3.5 h-3.5" /> Analysis Window
               </Label>
-              <div className="grid grid-cols-2 gap-3">
-                 <div className="space-y-1.5">
-                    <Label className="text-[9px] font-bold uppercase text-muted-foreground">Price Sample (Ticks)</Label>
-                    <Input 
-                      type="number" 
-                      className="h-11 font-code font-bold bg-background border-white/10" 
-                      value={executionSettings.tickSample} 
-                      onChange={(e) => setExecutionSettings({ tickSample: e.target.value })} 
-                      disabled={isMonitoring}
-                    />
-                 </div>
-                 <div className="space-y-1.5">
-                    <Label className="text-[9px] font-bold uppercase text-muted-foreground">Accuracy Filter</Label>
-                    <div className="grid grid-cols-3 gap-1 h-11">
-                      {([
-                        { id: 'balanced', label: '62%' },
-                        { id: 'high', label: '68%' },
-                        { id: 'sniper', label: '75%' },
-                      ] as const).map((preset) => {
-                        const active = (strategyParams.magicAccuracyMode || 'high') === preset.id;
-                        return (
-                          <Button
-                            key={preset.id}
-                            type="button"
-                            variant={active ? 'default' : 'outline'}
-                            className={cn(
-                              "h-full px-1 text-[10px] font-black uppercase",
-                              active ? "bg-primary text-primary-foreground" : "border-white/10 text-muted-foreground"
-                            )}
-                            onClick={() => setStrategyParams({ magicAccuracyMode: preset.id })}
-                            disabled={isMonitoring}
-                          >
-                            {preset.label}
-                          </Button>
-                        );
-                      })}
-                    </div>
-                 </div>
+              <div className="space-y-1.5">
+                 <Label className="text-[9px] font-bold uppercase text-muted-foreground">Price Sample (Ticks)</Label>
+                 <Input 
+                   type="number" 
+                   className="h-11 font-code font-bold bg-background border-white/10" 
+                   value={executionSettings.tickSample} 
+                   onChange={(e) => setExecutionSettings({ tickSample: e.target.value })} 
+                   disabled={isMonitoring}
+                 />
               </div>
            </div>
         </div>
