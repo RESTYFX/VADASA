@@ -5,7 +5,7 @@ import React, { useMemo } from 'react';
 import { useDeriv } from '@/components/deriv-provider';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Activity, TrendingUp, Microscope, Target, ShieldCheck } from 'lucide-react';
+import { Activity, TrendingUp, Microscope, Target, ShieldCheck, Percent } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeMagicBox } from '@/lib/magic-box-engine';
 
@@ -118,7 +118,21 @@ export function PriceAnalysisPanel() {
               <CardTitle className="text-[9px] md:text-[10px] font-black uppercase tracking-[0.2em] flex items-center gap-2">
                 <Microscope className="w-3 h-3" /> Signal Authorization
               </CardTitle>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                <Badge variant="outline" className="text-[8px] font-black uppercase border-primary/30 text-primary">
+                  <Percent className="w-2.5 h-2.5 mr-1" />
+                  MIN ACC: {analysis.minConfidenceRequired}%
+                </Badge>
+                {bestCandidate && analysis.isReady && (
+                  <Badge variant="outline" className={cn(
+                    "text-[8px] font-black uppercase",
+                    bestCandidate.confidence >= analysis.minConfidenceRequired
+                      ? "border-green-500/30 text-green-400"
+                      : "border-amber-500/30 text-amber-400"
+                  )}>
+                    ACC: {bestCandidate.confidence}%
+                  </Badge>
+                )}
                 {analysis.verifiedWinRate !== null && analysis.verifiedTotal > 0 && (
                   <Badge variant="outline" className="text-[8px] font-black uppercase border-green-500/30 text-green-400">
                     <ShieldCheck className="w-2.5 h-2.5 mr-1" />
@@ -141,15 +155,15 @@ export function PriceAnalysisPanel() {
               <div className="flex flex-wrap items-center justify-center gap-1.5 mt-1.5 px-2.5 py-0.5 bg-white/10 rounded-full border border-white/10">
                 <Target className="w-2.5 h-2.5 text-primary" />
                 <span className="text-[8px] font-black uppercase text-foreground">
-                  {activeSignal.confidence}% Confidence · {activeSignal.reasons.join(' · ')}
+                  {activeSignal.confidence}% Accuracy · {activeSignal.reasons.join(' · ')}
                 </span>
               </div>
             ) : bestCandidate && analysis.isReady && (
               <div className="flex items-center gap-1.5 mt-1.5 px-2 py-0.5 bg-white/5 rounded-full border border-white/5">
                 <span className="text-[7px] md:text-[8px] font-bold uppercase text-muted-foreground">
                   {bestCandidate.projAgree
-                    ? `Confidence ${bestCandidate.confidence}% / ${analysis.minConfidenceRequired}% Req · Markov ${bestCandidate.markov1Rate.toFixed(0)}%`
-                    : 'Awaiting Dual-Projection Consensus'}
+                    ? `Accuracy ${bestCandidate.confidence}% / ${analysis.minConfidenceRequired}% Req · Markov ${bestCandidate.markov1Rate.toFixed(0)}%`
+                    : `Accuracy ${bestCandidate.confidence}% / ${analysis.minConfidenceRequired}% Req · Awaiting Consensus`}
                 </span>
               </div>
             )}

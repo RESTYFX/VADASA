@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { Sparkles, Gavel, Wallet, TrendingUp, TrendingDown, Play, Square, Loader2, Hash, Zap, Trophy, Ghost, ShieldAlert } from 'lucide-react';
+import { Sparkles, Gavel, Wallet, TrendingUp, TrendingDown, Play, Square, Loader2, Hash, Zap, Trophy, Ghost, ShieldAlert, Percent } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 
@@ -116,26 +116,36 @@ export function MagicBoxControls() {
                    />
                  </div>
                  <div className="space-y-1.5">
-                   <Label className="text-[9px] font-bold uppercase text-muted-foreground">Min. Accuracy (%)</Label>
-                   <Input 
-                     type="number" 
-                     min="0"
-                     max="99"
-                     className="h-11 font-code font-bold bg-background border-white/10" 
-                     value={strategyParams.magicMinAccuracy ?? '60'} 
-                     onChange={(e) => {
-                       const raw = e.target.value;
-                       if (raw === '') {
-                         setStrategyParams({ magicMinAccuracy: '' });
-                         return;
-                       }
-                       const num = parseInt(raw, 10);
-                       if (!Number.isNaN(num)) {
-                         setStrategyParams({ magicMinAccuracy: String(Math.max(0, Math.min(99, num))) });
-                       }
-                     }} 
-                     disabled={isMonitoring}
-                   />
+                   <Label className="text-[9px] font-bold uppercase text-primary flex items-center gap-1">
+                     <Percent className="w-3 h-3" /> Accuracy Filter (%)
+                   </Label>
+                   <div className="relative">
+                     <Input 
+                       type="number" 
+                       min="0"
+                       max="99"
+                       className="h-11 font-code font-bold bg-background border-primary/20 pr-8" 
+                       value={strategyParams.magicMinAccuracy ?? '60'} 
+                       onChange={(e) => {
+                         const raw = e.target.value;
+                         if (raw === '') {
+                           setStrategyParams({ magicMinAccuracy: '' });
+                           return;
+                         }
+                         const num = parseInt(raw, 10);
+                         if (!Number.isNaN(num)) {
+                           setStrategyParams({ magicMinAccuracy: String(Math.max(0, Math.min(99, num))) });
+                         }
+                       }}
+                       onBlur={() => {
+                         if (!strategyParams.magicMinAccuracy) {
+                           setStrategyParams({ magicMinAccuracy: '60' });
+                         }
+                       }}
+                       disabled={isMonitoring}
+                     />
+                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-code font-black text-primary pointer-events-none">%</span>
+                   </div>
                  </div>
               </div>
            </div>
