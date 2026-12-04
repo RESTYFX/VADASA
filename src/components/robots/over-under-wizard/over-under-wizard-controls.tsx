@@ -12,6 +12,7 @@ import { Zap, Hash, Target as HunterIcon, TrendingUp, TrendingDown, Sparkles, Sh
 import { cn } from '@/lib/utils';
 import { toast } from '@/hooks/use-toast';
 import { calculateSimulationProfit } from '@/lib/simulation-engine';
+import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 
 export function OverUnderWizardControls() {
   const { 
@@ -93,7 +94,7 @@ export function OverUnderWizardControls() {
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-muted-foreground">Multiplier</Label>
-            <Input type="number" step="0.1" className="h-9 font-code font-bold bg-background border-white/10" value={executionSettings.martingale || ''} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring} />
+            <Input type="number" step="0.1" className="h-9 font-code font-bold bg-background border-white/10" value={executionSettings.martingale || ''} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring || executionSettings.isRatioRecoveryEnabled} />
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between mb-0.5">
@@ -260,6 +261,8 @@ export function OverUnderWizardControls() {
               </div>
            </div>
         </div>
+
+        <RatioRecoveryControl disabled={isMonitoring} contractMode="over_under" />
 
         <div className="space-y-2 border-t border-white/5 pt-3">
            <Label className="text-[9px] font-bold uppercase text-primary flex items-center gap-1.5">

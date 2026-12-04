@@ -10,13 +10,15 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Microscope, Play, Square, Gavel, TrendingUp, Wallet, Hash, ShieldAlert, Loader2, Target, ArrowDownToLine, ArrowUpFromLine, Zap } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 
 export function AIAnalyzerControls() {
   const { 
     executionSettings, setExecutionSettings, 
     isMonitoring, setIsMonitoring,
     authState, currentTicks,
-    strategyParams, setStrategyParams, strategyType, setStrategyType
+    strategyParams, setStrategyParams, strategyType, setStrategyType,
+    getContractYield
   } = useDeriv();
 
   const isBufferFull = currentTicks.length >= 10000;
@@ -45,7 +47,7 @@ export function AIAnalyzerControls() {
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-muted-foreground">Martingale</Label>
-            <Input type="number" step="0.1" className="h-10 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring} />
+            <Input type="number" step="0.1" className="h-10 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring || executionSettings.isRatioRecoveryEnabled} />
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-green-500">Take Profit</Label>
@@ -144,14 +146,26 @@ export function AIAnalyzerControls() {
           </div>
         </div>
 
+        <RatioRecoveryControl disabled={isMonitoring} />
+
         {strategyType === 'over_under' && (
           <div className="grid grid-cols-2 gap-4 animate-in fade-in slide-in-from-top-2 border-t border-white/5 pt-4">
              <div className="space-y-1.5">
-               <Label className="text-[9px] font-bold uppercase text-primary">Over Barrier</Label>
+               <div className="flex items-center justify-between">
+                 <Label className="text-[9px] font-bold uppercase text-primary">Over Barrier</Label>
+                 <span className="text-[8px] font-bold text-green-500">
+                   {(getContractYield('over', parseInt(strategyParams.overBarrier || '4', 10)) * 100).toFixed(1)}% Net
+                 </span>
+               </div>
                <Input type="number" min="0" max="8" className="h-10 bg-background border-primary/20" value={strategyParams.overBarrier} onChange={(e) => setStrategyParams({ overBarrier: e.target.value })} disabled={isMonitoring} />
              </div>
              <div className="space-y-1.5">
-               <Label className="text-[9px] font-bold uppercase text-primary">Under Barrier</Label>
+               <div className="flex items-center justify-between">
+                 <Label className="text-[9px] font-bold uppercase text-primary">Under Barrier</Label>
+                 <span className="text-[8px] font-bold text-green-500">
+                   {(getContractYield('under', parseInt(strategyParams.underBarrier || '5', 10)) * 100).toFixed(1)}% Net
+                 </span>
+               </div>
                <Input type="number" min="1" max="9" className="h-10 bg-background border-primary/20" value={strategyParams.underBarrier} onChange={(e) => setStrategyParams({ underBarrier: e.target.value })} disabled={isMonitoring} />
              </div>
           </div>

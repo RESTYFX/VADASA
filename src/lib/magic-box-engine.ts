@@ -53,7 +53,8 @@ function evaluateSliceAtEnd(
   strategyType: StrategyType,
   sampleSize: number,
   overB: number,
-  underB: number
+  underB: number,
+  minAccuracyRequired: number = MAGIC_BOX_MIN_ACCURACY
 ): {
   plusPrice: number;
   minusPrice: number;
@@ -254,7 +255,7 @@ function evaluateSliceAtEnd(
       !oppCandidate.projAgree || bestCandidate.confidence >= oppCandidate.confidence;
 
     if (
-      bestCandidate.confidence >= MAGIC_BOX_MIN_ACCURACY &&
+      bestCandidate.confidence >= minAccuracyRequired &&
       hasLiveEdge &&
       notContradictedByAlignedOpp
     ) {
@@ -317,6 +318,7 @@ export function analyzeMagicBox(params: {
   tickSample?: string | number;
   overBarrier?: string | number;
   underBarrier?: string | number;
+  minAccuracy?: string | number;
   includeBacktest?: boolean;
 }): MagicBoxAnalysis | null {
   const {
@@ -326,6 +328,7 @@ export function analyzeMagicBox(params: {
     tickSample = 100,
     overBarrier = 4,
     underBarrier = 5,
+    minAccuracy = MAGIC_BOX_MIN_ACCURACY,
     includeBacktest = true,
   } = params;
 
@@ -350,6 +353,11 @@ export function analyzeMagicBox(params: {
   const chronologicalTicks = [...workingTicks].reverse();
   const digits = chronologicalTicks.map((t) => getDigit(t.quote, symbol));
 
+  const parsedMinAcc = parseFloat(String(minAccuracy ?? MAGIC_BOX_MIN_ACCURACY));
+  const resolvedMinAccuracy = Number.isFinite(parsedMinAcc)
+    ? Math.max(0, Math.min(99, parsedMinAcc))
+    : MAGIC_BOX_MIN_ACCURACY;
+
   const currentEval = evaluateSliceAtEnd(
     chronologicalTicks,
     digits,
@@ -357,7 +365,8 @@ export function analyzeMagicBox(params: {
     strategyType,
     sampleSize,
     overB,
-    underB
+    underB,
+    resolvedMinAccuracy
   );
 
   let verifiedWins = 0;
@@ -377,7 +386,8 @@ export function analyzeMagicBox(params: {
         strategyType,
         Math.min(sampleSize, subTicks.length),
         overB,
-        underB
+        underB,
+        resolvedMinAccuracy
       );
       if (!pastEval.signal) continue;
 
@@ -414,7 +424,7 @@ export function analyzeMagicBox(params: {
     minusDigit: currentEval.minusDigit,
     precision: currentEval.precision,
     isReady: validTicks.length >= 15,
-    minConfidenceRequired: MAGIC_BOX_MIN_ACCURACY,
+    minConfidenceRequired: resolvedMinAccuracy,
     signal: currentEval.signal,
     bestCandidate: currentEval.bestCandidate,
     verifiedWinRate,

@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Gavel, TrendingUp, TrendingDown, Wallet, Loader2, ShieldAlert, Divide, CircleDot, Binary, Ghost, Zap, Crosshair, Trophy } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 
 export function TradeControls() {
   const { 
@@ -60,7 +61,7 @@ export function TradeControls() {
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-muted-foreground">Matica</Label>
-            <Input type="number" step="0.1" className="h-9 text-xs md:text-sm font-code font-bold bg-background border-white/10" value={executionSettings.martingale || ''} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isAutoTrading || executionSettings.isAutoMartingaleEnabled} />
+            <Input type="number" step="0.1" className="h-9 text-xs md:text-sm font-code font-bold bg-background border-white/10" value={executionSettings.martingale || ''} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isAutoTrading || executionSettings.isAutoMartingaleEnabled || executionSettings.isRatioRecoveryEnabled} />
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-red-500 flex items-center gap-1">
@@ -258,6 +259,8 @@ export function TradeControls() {
              </div>
           </div>
         </div>
+
+        <RatioRecoveryControl disabled={isMonitoring || isAutoTrading} />
 
         {isMonitoring && protocolStatus.message && (
           <div className="p-3 rounded-xl bg-primary/10 border border-primary/30 animate-in fade-in slide-in-from-top-2 duration-300">

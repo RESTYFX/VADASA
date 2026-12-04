@@ -11,6 +11,7 @@ import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Calculator, Play, Loader2, Binary, Layers, Target, Microscope, Hash, TrendingUp, Square, Zap, History, ShieldAlert, Ghost, ArrowLeftRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 
 export function CalculationDexControls() {
   const { 
@@ -50,7 +51,7 @@ export function CalculationDexControls() {
            </div>
            <div className="space-y-1.5">
               <Label className="text-[9px] font-bold uppercase text-muted-foreground">Martingale</Label>
-              <Input type="number" step="0.1" className="h-10 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoringDex || executionSettings.isAutoMartingaleEnabled} />
+              <Input type="number" step="0.1" className="h-10 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoringDex || executionSettings.isAutoMartingaleEnabled || executionSettings.isRatioRecoveryEnabled} />
            </div>
            <div className="space-y-1.5">
               <Label className="text-[9px] font-bold uppercase text-green-500">Take Profit</Label>
@@ -74,11 +75,13 @@ export function CalculationDexControls() {
               </div>
               <Switch 
                 checked={executionSettings.isAutoMartingaleEnabled} 
-                onCheckedChange={(val) => setExecutionSettings({ isAutoMartingaleEnabled: val })}
+                onCheckedChange={(val) => setExecutionSettings({ isAutoMartingaleEnabled: val, ...(val ? { isRatioRecoveryEnabled: false } : {}) })}
                 disabled={isMonitoringDex}
               />
            </div>
         </div>
+
+        <RatioRecoveryControl disabled={isMonitoringDex} contractMode="dex" />
 
         {/* Step 3: Virtual Hook Protocol */}
         <div className="space-y-4 border-t border-white/5 pt-4">

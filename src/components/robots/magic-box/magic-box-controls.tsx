@@ -10,11 +10,13 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Sparkles, Gavel, Wallet, TrendingUp, TrendingDown, Play, Square, Loader2, Hash, Zap, Trophy, Ghost, ShieldAlert } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 
 export function MagicBoxControls() {
   const { 
     placeTrade, authState, strategyType, setStrategyType, strategyParams, setStrategyParams, 
-    isMonitoring, setIsMonitoring, executionSettings, setExecutionSettings, currentMartingaleLevel, protocolStatus
+    isMonitoring, setIsMonitoring, executionSettings, setExecutionSettings, currentMartingaleLevel, protocolStatus,
+    getContractYield
   } = useDeriv();
   
   const handleTrade = (type: string) => {
@@ -61,7 +63,7 @@ export function MagicBoxControls() {
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-muted-foreground">Martingale</Label>
-            <Input type="number" step="0.1" className="h-10 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring} />
+            <Input type="number" step="0.1" className="h-10 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring || executionSettings.isRatioRecoveryEnabled} />
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-green-500">Take Profit</Label>
@@ -102,15 +104,39 @@ export function MagicBoxControls() {
               <Label className="text-[10px] font-black uppercase text-accent flex items-center gap-1.5 tracking-wider">
                 <Zap className="w-3.5 h-3.5" /> Analysis Window
               </Label>
-              <div className="space-y-1.5">
-                 <Label className="text-[9px] font-bold uppercase text-muted-foreground">Price Sample (Ticks)</Label>
-                 <Input 
-                   type="number" 
-                   className="h-11 font-code font-bold bg-background border-white/10" 
-                   value={executionSettings.tickSample} 
-                   onChange={(e) => setExecutionSettings({ tickSample: e.target.value })} 
-                   disabled={isMonitoring}
-                 />
+              <div className="grid grid-cols-2 gap-3">
+                 <div className="space-y-1.5">
+                   <Label className="text-[9px] font-bold uppercase text-muted-foreground">Price Sample (Ticks)</Label>
+                   <Input 
+                     type="number" 
+                     className="h-11 font-code font-bold bg-background border-white/10" 
+                     value={executionSettings.tickSample} 
+                     onChange={(e) => setExecutionSettings({ tickSample: e.target.value })} 
+                     disabled={isMonitoring}
+                   />
+                 </div>
+                 <div className="space-y-1.5">
+                   <Label className="text-[9px] font-bold uppercase text-muted-foreground">Min. Accuracy (%)</Label>
+                   <Input 
+                     type="number" 
+                     min="0"
+                     max="99"
+                     className="h-11 font-code font-bold bg-background border-white/10" 
+                     value={strategyParams.magicMinAccuracy ?? '60'} 
+                     onChange={(e) => {
+                       const raw = e.target.value;
+                       if (raw === '') {
+                         setStrategyParams({ magicMinAccuracy: '' });
+                         return;
+                       }
+                       const num = parseInt(raw, 10);
+                       if (!Number.isNaN(num)) {
+                         setStrategyParams({ magicMinAccuracy: String(Math.max(0, Math.min(99, num))) });
+                       }
+                     }} 
+                     disabled={isMonitoring}
+                   />
+                 </div>
               </div>
            </div>
         </div>
@@ -155,14 +181,26 @@ export function MagicBoxControls() {
            </div>
         </div>
 
+        <RatioRecoveryControl disabled={isMonitoring} />
+
         {strategyType === 'over_under' && (
           <div className="grid grid-cols-2 gap-4 animate-in fade-in slide-in-from-top-2 border-t border-white/5 pt-4">
              <div className="space-y-1.5">
-               <Label className="text-[9px] font-bold uppercase text-primary">Over Barrier</Label>
+               <div className="flex items-center justify-between">
+                 <Label className="text-[9px] font-bold uppercase text-primary">Over Barrier</Label>
+                 <span className="text-[8px] font-bold text-green-500">
+                   {(getContractYield('over', parseInt(strategyParams.overBarrier || '4', 10)) * 100).toFixed(1)}% Net
+                 </span>
+               </div>
                <Input type="number" min="0" max="8" className="h-10 bg-background border-primary/20" value={strategyParams.overBarrier} onChange={(e) => setStrategyParams({ overBarrier: e.target.value })} disabled={isMonitoring} />
              </div>
              <div className="space-y-1.5">
-               <Label className="text-[9px] font-bold uppercase text-primary">Under Barrier</Label>
+               <div className="flex items-center justify-between">
+                 <Label className="text-[9px] font-bold uppercase text-primary">Under Barrier</Label>
+                 <span className="text-[8px] font-bold text-green-500">
+                   {(getContractYield('under', parseInt(strategyParams.underBarrier || '5', 10)) * 100).toFixed(1)}% Net
+                 </span>
+               </div>
                <Input type="number" min="1" max="9" className="h-10 bg-background border-primary/20" value={strategyParams.underBarrier} onChange={(e) => setStrategyParams({ underBarrier: e.target.value })} disabled={isMonitoring} />
              </div>
           </div>

@@ -11,7 +11,7 @@ import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Infinity, Play, Square, Loader2, Wallet, Target as HunterIcon, CircleDot, Binary, Divide, ShieldAlert, Percent, Zap, Layers, Hash, Crosshair } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { TARGET_NET_YIELDS } from '@/lib/simulation-engine';
+import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 
 export function ContinuityControls() {
   const { 
@@ -20,7 +20,7 @@ export function ContinuityControls() {
     isMonitoring, setIsMonitoring,
     currentMartingaleLevel, authState,
     isHunterEnabled, setIsHunterEnabled,
-    protocolStatus, fetchProposal, selectedSymbol
+    protocolStatus, fetchProposal, getContractYield
   } = useDeriv();
   
   const stakeValue = parseFloat(executionSettings.stake || '1');
@@ -34,13 +34,13 @@ export function ContinuityControls() {
     }
   }, [stakeValue, overBarrierValue, underBarrierValue, strategyParams.continuityContract, fetchProposal]);
 
-  const overYield = TARGET_NET_YIELDS[`over_${overBarrierValue}`] ?? 0.88;
+  const overYield = getContractYield('OVER', overBarrierValue);
   const overPercent = (overYield * 100).toFixed(1);
 
-  const underYield = TARGET_NET_YIELDS[`under_${underBarrierValue}`] ?? 0.88;
+  const underYield = getContractYield('UNDER', underBarrierValue);
   const underPercent = (underYield * 100).toFixed(1);
 
-  const evenOddPercent = (0.88 * 100).toFixed(1);
+  const evenOddPercent = (getContractYield('EVEN') * 100).toFixed(1);
 
   const isPatternMode = strategyParams.continuityStrategy === 'pattern';
   const isEvenOdd = strategyParams.continuityContract === 'even_odd';
@@ -91,7 +91,7 @@ export function ContinuityControls() {
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-muted-foreground">Multiplier</Label>
-            <Input type="number" step="0.1" className="h-10 font-code font-bold bg-background border-white/10" value={executionSettings.martingale || ''} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring || executionSettings.isAutoMartingaleEnabled} />
+            <Input type="number" step="0.1" className="h-10 font-code font-bold bg-background border-white/10" value={executionSettings.martingale || ''} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring || executionSettings.isAutoMartingaleEnabled || executionSettings.isRatioRecoveryEnabled} />
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-green-500">Take Profit</Label>
@@ -341,6 +341,8 @@ export function ContinuityControls() {
               </div>
           </div>
         </div>
+
+        <RatioRecoveryControl disabled={isMonitoring} contractMode={isEvenOdd ? 'even_odd' : 'over_under'} />
 
         <div className="space-y-4 border-t border-white/5 pt-4">
            <Label className="text-[10px] font-black uppercase text-accent flex items-center gap-1.5 tracking-wider">

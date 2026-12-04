@@ -74,7 +74,9 @@ export function calculateSimulationProfit(stake: number, type: string, dynamicPa
   
   let netProfit: number;
 
-  if (isEvenOdd) {
+  if (dynamicPayout !== undefined && Number.isFinite(dynamicPayout) && dynamicPayout > stake) {
+    netProfit = dynamicPayout - stake;
+  } else if (isEvenOdd) {
     netProfit = stake * 0.88; // Updated to 88% as requested
   } else if (isMatch) {
     netProfit = stake * 7.90; // EXACTLY 790% AS REQUESTED
@@ -86,8 +88,6 @@ export function calculateSimulationProfit(stake: number, type: string, dynamicPa
     const key = `${cleanType}_${bValue}`;
     const baseYield = TARGET_NET_YIELDS[key] !== undefined ? TARGET_NET_YIELDS[key] : 0.88;
     netProfit = stake * baseYield;
-  } else if (dynamicPayout && dynamicPayout > stake) {
-    netProfit = dynamicPayout - stake;
   } else {
     netProfit = stake * 0.88; // Updated to 88% as requested
   }

@@ -1,4 +1,6 @@
 
+import type { RatioRecoveryState } from './ratio-recovery';
+
 export type MarketSymbol = {
   display_name: string;
   symbol: string;
@@ -97,6 +99,7 @@ export type StrategyParams = {
   magicMultiMarketEnabled: boolean;
   magicSelectedMarkets: string[];
   magicDominanceDiffThreshold: string;
+  magicMinAccuracy?: string;
   isN3MasterEnabled: boolean;
   dexTickCount: string;
   dexAnalysisMode: 'even_odd' | 'over_under';
@@ -152,6 +155,9 @@ export type ExecutionSettings = {
   isRecoveryBarrierEnabled: boolean;
   recoveryBarrierDirection: 'over' | 'under';
   recoveryBarrierValue: string;
+  isRatioRecoveryEnabled: boolean;
+  ratioConsecutivesToSwitch: string;
+  ratioStepRecovery: string;
 };
 
 export type BalanceOverride = {
@@ -258,4 +264,7 @@ export interface DerivContextType {
   removeSavedToken: (token: string) => void;
   tradeTimer: { accumulatedMs: number; startedAt: number | null };
   isTradingActive: boolean;
+  contractYields: Record<string, number>;
+  getContractYield: (type: string, barrier?: number | string) => number;
+  ratioRecoveryState: RatioRecoveryState;
 }

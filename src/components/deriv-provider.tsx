@@ -3,7 +3,8 @@
 
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import type { MarketSymbol, Tick, AuthState, TradeHistoryItem, StrategyType, StrategyParams, ExecutionSettings, BalanceOverride, RobotId, DerivContextType, SessionProtocolSettings, HistoricalAnalysisResult, SavedToken, DiscoveredPattern } from '@/lib/deriv-types';
-import { getDigit, getMarketPrecision, settleSimulatedTrade, calculateSimulationProfit } from '@/lib/simulation-engine';
+import { getDigit, getMarketPrecision, settleSimulatedTrade, calculateSimulationProfit, TARGET_NET_YIELDS } from '@/lib/simulation-engine';
+import { DEFAULT_RATIO_RECOVERY_STATE, type RatioRecoveryState, getContractYieldKey, getRatioRecoveryNextStake, stepRatioRecoveryState } from '@/lib/ratio-recovery';
 import { analyzeMagicBox } from '@/lib/magic-box-engine';
 import { toast } from "@/hooks/use-toast";
 
@@ -18,11 +19,11 @@ const FALLBACK_MARKETS: MarketSymbol[] = [
 ];
 
 const DEFAULT_STRATEGY_PARAMS: StrategyParams = { 
-  overBarrier: '4', underBarrier: '5', matchDigit: '0', differDigit: '0', differStrategy: 'static', differDigitsToTrade: '1,7', differEntryTriggers: '1,5,7', continuityContract: 'even_odd', continuityStrategy: 'continuous', continuityPattern1: '', continuityDirection1: 'even', continuityPattern2: '', continuityDirection2: 'odd', matchStrategy: 'scanner', matchDigitsToTrade: '0', matchEntryDigits: '1,5,3,4', matchEntryCount: '1', aiMissingDigitsCount: '3', aiScannerMode: 'over_under', aiGreaterCount: '4', aiLesserCount: '3', magicMultiMarketEnabled: false, magicSelectedMarkets: ['R_10', 'R_25', 'R_50', 'R_75', 'R_100'], magicDominanceDiffThreshold: '0', isN3MasterEnabled: false, dexTickCount: '1000', dexAnalysisMode: 'even_odd', dexPatternMinLen: '2', dexPatternMaxLen: '4', dexTargetStreak: '5', dexMatchDigit: '0', dexDirection: 'even', dexBarrier: '4', dexMatchPeakDigits: '1'
+  overBarrier: '4', underBarrier: '5', matchDigit: '0', differDigit: '0', differStrategy: 'static', differDigitsToTrade: '1,7', differEntryTriggers: '1,5,7', continuityContract: 'even_odd', continuityStrategy: 'continuous', continuityPattern1: '', continuityDirection1: 'even', continuityPattern2: '', continuityDirection2: 'odd', matchStrategy: 'scanner', matchDigitsToTrade: '0', matchEntryDigits: '1,5,3,4', matchEntryCount: '1', aiMissingDigitsCount: '3', aiScannerMode: 'over_under', aiGreaterCount: '4', aiLesserCount: '3', magicMultiMarketEnabled: false, magicSelectedMarkets: ['R_10', 'R_25', 'R_50', 'R_75', 'R_100'], magicDominanceDiffThreshold: '0', magicMinAccuracy: '60', isN3MasterEnabled: false, dexTickCount: '1000', dexAnalysisMode: 'even_odd', dexPatternMinLen: '2', dexPatternMaxLen: '4', dexTargetStreak: '5', dexMatchDigit: '0', dexDirection: 'even', dexBarrier: '4', dexMatchPeakDigits: '1'
 };
 
 const DEFAULT_EXECUTION_SETTINGS: ExecutionSettings = {
-  stake: '0.35', ticks: '1', martingale: '2.1', takeProfit: '15', stopLoss: '30', maxMartingale: '10', virtualHook: '1', lossHook: '1', isVirtualHookEnabled: false, isLossHookEnabled: false, isVirtualShiftsEnabled: false, virtualShifts: '2', tradeOver: true, tradeUnder: true, consecutiveCount: '1', delayTicks: '0', virtualLoss: '0', tickSample: '100', digitsToAnalyze: '1', singleMartingale: false, isHedgeAdd_upEnabled: false, isAddUpEnabled: false, isAddUpBothEnabled: false, isPartialAddUpEnabled: false, addUpSteps: '4', addUpPercentage: '50', isDivideMartingaleEnabled: false, isStepMartingaleEnabled: false, divideMartingaleSteps: '2', entryDigits: '', continuityDiffThreshold: '0', isAutoMartingaleEnabled: false, isHunterCountEnabled: false, hunterCount: '3', isRecoveryDigitEnabled: false, overRecoveryBarrier: '4', underRecoveryBarrier: '5', isRecoveryBarrierEnabled: false, recoveryBarrierDirection: 'over', recoveryBarrierValue: '4'
+  stake: '0.35', ticks: '1', martingale: '2.1', takeProfit: '15', stopLoss: '30', maxMartingale: '10', virtualHook: '1', lossHook: '1', isVirtualHookEnabled: false, isLossHookEnabled: false, isVirtualShiftsEnabled: false, virtualShifts: '2', tradeOver: true, tradeUnder: true, consecutiveCount: '1', delayTicks: '0', virtualLoss: '0', tickSample: '100', digitsToAnalyze: '1', singleMartingale: false, isHedgeAdd_upEnabled: false, isAddUpEnabled: false, isAddUpBothEnabled: false, isPartialAddUpEnabled: false, addUpSteps: '4', addUpPercentage: '50', isDivideMartingaleEnabled: false, isStepMartingaleEnabled: false, divideMartingaleSteps: '2', entryDigits: '', continuityDiffThreshold: '0', isAutoMartingaleEnabled: false, isHunterCountEnabled: false, hunterCount: '3', isRecoveryDigitEnabled: false, overRecoveryBarrier: '4', underRecoveryBarrier: '5', isRecoveryBarrierEnabled: false, recoveryBarrierDirection: 'over', recoveryBarrierValue: '4', isRatioRecoveryEnabled: false, ratioConsecutivesToSwitch: '3', ratioStepRecovery: '3'
 };
 
 const DEFAULT_SESSION_PROTOCOL: SessionProtocolSettings = {
@@ -77,6 +78,13 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     accumulatedMs: 0,
     startedAt: null,
   });
+  const [ratioRecoveryState, setRatioRecoveryState] = useState<RatioRecoveryState>(DEFAULT_RATIO_RECOVERY_STATE);
+  const [contractYields, setContractYields] = useState<Record<string, number>>({});
+  const [dynamicPayout, setDynamicPayout] = useState<number | null>(null);
+  const [dynamicOverPayout, setDynamicOverPayout] = useState<number | null>(null);
+  const [dynamicUnderPayout, setDynamicUnderPayout] = useState<number | null>(null);
+  const [dynamicOverPayouts, setDynamicOverPayouts] = useState<Record<number, number>>({});
+  const [dynamicUnderPayouts, setDynamicUnderPayouts] = useState<Record<number, number>>({});
 
   const ws = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -123,11 +131,15 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const isHuntingInRealRef = useRef(isHuntingInReal);
   const isConnectedRef = useRef(isConnected);
   const tradeTimerRef = useRef(tradeTimer);
+  const ratioRecoveryStateRef = useRef<RatioRecoveryState>(ratioRecoveryState);
+  const contractYieldsRef = useRef<Record<string, number>>(contractYields);
+  const proposalSentAtRef = useRef<Record<string, number>>({});
 
   const RECOVERY_SNAPSHOT_KEY = 'deriv_recovery_snapshot';
   const TRADE_HISTORY_STORAGE_KEY = 'deriv_trade_history';
   const LIVE_TRADING_STATE_KEY = 'deriv_live_trading_state';
   const TRADE_TIMER_STORAGE_KEY = 'deriv_trade_timer';
+  const RATIO_RECOVERY_STATE_KEY = 'deriv_ratio_recovery_state';
 
   const buildLiveTradingSnapshot = useCallback(() => {
     const currentAuth = authStateRef.current;
@@ -151,6 +163,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       activeAccountIndex: currentAuth.activeAccountIndex,
       activeAccountId: activeAcc?.account_id,
       tradeTimer: tradeTimerRef.current,
+      ratioRecoveryState: ratioRecoveryStateRef.current,
     };
   }, []);
 
@@ -164,6 +177,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem(TRADE_HISTORY_STORAGE_KEY, JSON.stringify(normalizedHistory));
       localStorage.setItem(LIVE_TRADING_STATE_KEY, JSON.stringify(liveSnapshot));
       localStorage.setItem(TRADE_TIMER_STORAGE_KEY, JSON.stringify(tradeTimerRef.current));
+      localStorage.setItem(RATIO_RECOVERY_STATE_KEY, JSON.stringify(ratioRecoveryStateRef.current));
       sessionStorage.setItem(
         RECOVERY_SNAPSHOT_KEY,
         JSON.stringify({
@@ -399,12 +413,82 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   }, [isHuntingInReal]);
 
   useEffect(() => {
+    ratioRecoveryStateRef.current = ratioRecoveryState;
+  }, [ratioRecoveryState]);
+
+  const getContractYield = useCallback((type: string, barrier?: number | string): number => {
+    const sym = selectedSymbolRef.current || 'R_10';
+    const key = getContractYieldKey(type, barrier);
+    const liveYield = contractYieldsRef.current[`${sym}_${key}`];
+    if (liveYield !== undefined && Number.isFinite(liveYield) && liveYield > 0.01) {
+      return liveYield;
+    }
+
+    const clean = String(type || '').toLowerCase().replace(/^digit/, '');
+    if (clean.includes('even') || clean.includes('odd')) return 0.88;
+    if (clean.includes('match')) return TARGET_NET_YIELDS['match_any'] ?? 7.90;
+    if (clean.includes('diff')) return TARGET_NET_YIELDS['diff_any'] ?? 0.091;
+    if (clean.includes('over')) {
+      const bVal = barrier !== undefined && barrier !== '' ? Math.floor(Number(barrier)) : 4;
+      const fallback = TARGET_NET_YIELDS[`over_${bVal}`];
+      return fallback !== undefined && fallback > 0.01 ? fallback : 0.88;
+    }
+    if (clean.includes('under')) {
+      const bVal = barrier !== undefined && barrier !== '' ? Math.floor(Number(barrier)) : 5;
+      const fallback = TARGET_NET_YIELDS[`under_${bVal}`];
+      return fallback !== undefined && fallback > 0.01 ? fallback : 0.88;
+    }
+    return 0.88;
+  }, []);
+
+  const fetchProposal = useCallback((type: string, barrier?: number) => {
+    if (!ws.current || ws.current.readyState !== WebSocket.OPEN) return;
+    const sym = selectedSymbolRef.current || 'R_10';
+    const clean = String(type || '').toUpperCase().replace(/^DIGIT/, '');
+    const contractType = clean.startsWith('DIGIT') ? clean : `DIGIT${clean}`;
+    const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(contractType);
+
+    let barrierNum: number | undefined;
+    if (needsBarrier) {
+      const parsed = barrier !== undefined ? Number(barrier) : NaN;
+      if (!Number.isFinite(parsed)) return;
+      barrierNum = Math.floor(parsed);
+      if (contractType === 'DIGITOVER' && (barrierNum < 0 || barrierNum > 8)) return;
+      if (contractType === 'DIGITUNDER' && (barrierNum < 1 || barrierNum > 9)) return;
+      if ((contractType === 'DIGITMATCH' || contractType === 'DIGITDIFF') && (barrierNum < 0 || barrierNum > 9)) return;
+    }
+
+    const yieldKey = getContractYieldKey(contractType, barrierNum);
+    const cacheKey = `${sym}_${yieldKey}`;
+    const now = Date.now();
+    if (now - (proposalSentAtRef.current[cacheKey] || 0) < 1500) return;
+    proposalSentAtRef.current[cacheKey] = now;
+
+    try {
+      ws.current.send(JSON.stringify({
+        proposal: 1,
+        amount: 1,
+        basis: 'stake',
+        contract_type: contractType,
+        currency: authStateRef.current.currency || 'USD',
+        duration: 1,
+        duration_unit: 't',
+        symbol: sym,
+        ...(needsBarrier && barrierNum !== undefined ? { barrier: String(barrierNum) } : {}),
+      }));
+    } catch (err) {
+      console.warn('Deriv proposal fetch error:', err);
+    }
+  }, []);
+
+  useEffect(() => {
     isConnectedRef.current = isConnected;
     if (!isConnected) {
       lastDexEpochRef.current = null;
       lastDigitMatchEpochRef.current = null;
       lastAiTradeEpochRef.current = null;
       lastMagicBoxEpochRef.current = null;
+      proposalSentAtRef.current = {};
     }
   }, [isConnected]);
 
@@ -413,6 +497,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     if (pendingTrades.length === 0) return;
 
     let totalBatchProfit = 0;
+    let totalBatchStake = 0;
     let anyWon = false;
     let newBalance = balanceRef.current || 0;
     const activeSym = selectedSymbolRef.current;
@@ -423,6 +508,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       
       if (!trade.is_virtual_trade) {
         totalBatchProfit += result.profit;
+        totalBatchStake += trade.stake;
         newBalance = result.newBalance;
       }
       return { 
@@ -519,6 +605,22 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     }
 
     const hasRealTrade = pendingTrades.some(t => !t.is_virtual_trade);
+    if (hasRealTrade && settingsRef.current.isRatioRecoveryEnabled) {
+      const ratioWon = pendingTrades.length === 1 ? anyWon : totalBatchProfit >= 0;
+      const nextRatio = stepRatioRecoveryState(ratioRecoveryStateRef.current, {
+        won: ratioWon,
+        stake: totalBatchStake,
+        profit: totalBatchProfit,
+        consecutivesToSwitch: parseInt(settingsRef.current.ratioConsecutivesToSwitch || '3', 10) || 3,
+        stepRecovery: parseInt(settingsRef.current.ratioStepRecovery || '3', 10) || 3,
+      });
+      ratioRecoveryStateRef.current = nextRatio;
+      setRatioRecoveryState(nextRatio);
+      if (nextRatio.mode === 0 && nextRatio.defaultStageLoss === 0) {
+        setCurrentMartingaleLevel(0);
+      }
+    }
+
     if (hasRealTrade) {
       const sessionProfitBefore = historyRef.current
         .filter(t => !t.is_virtual_trade && t.status !== 'nil' && t.status !== 'open')
@@ -531,6 +633,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       if (tp > 0 && sessionNet >= tp) {
         setIsMonitoring(false);
         setIsMonitoringDex(false);
+        ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
+        setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
         setTerminalMessage({
           type: 'tp',
           title: 'Take Profit Target Reached',
@@ -539,6 +643,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       } else if (sl > 0 && sessionNet <= -sl) {
         setIsMonitoring(false);
         setIsMonitoringDex(false);
+        ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
+        setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
         setTerminalMessage({
           type: 'sl',
           title: 'Stop Loss Threshold Hit',
@@ -794,9 +900,15 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           const errCode = data.error?.code;
           const errMsg = data.error?.message || 'Deriv stream fault';
           const isPingError = data.msg_type === 'ping' || Boolean(data.echo_req?.ping);
+          const isProposalError = data.msg_type === 'proposal' || Boolean(data.echo_req?.proposal);
 
           if (isPingError) {
             pingSentAtRef.current = null;
+          }
+
+          if (isProposalError) {
+            console.warn('Deriv proposal quote notice:', data.error);
+            return;
           }
 
           if (errCode === 'RequestTimeout' || errCode === 'RateLimit' || errCode === 'AlreadySubscribed') {
@@ -828,6 +940,38 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           console.warn('Deriv WebSocket API error:', data.error);
           toast({ variant: "destructive", title: "Stream Error", description: errMsg });
           setIsAuthorizing(false);
+          return;
+        }
+
+        if (data.msg_type === 'proposal' && data.proposal) {
+          const askPrice = Number(data.proposal.ask_price);
+          const payout = Number(data.proposal.payout);
+          const propSym = String(data.echo_req?.symbol || selectedSymbolRef.current);
+          const propType = String(data.echo_req?.contract_type || '');
+          const propBarrier = data.echo_req?.barrier;
+
+          if (Number.isFinite(askPrice) && Number.isFinite(payout) && askPrice > 0 && payout > askPrice && propType) {
+            const yieldRatio = Math.round(((payout - askPrice) / askPrice) * 10000) / 10000;
+            const yieldKey = getContractYieldKey(propType, propBarrier);
+            const fullKey = `${propSym}_${yieldKey}`;
+            const nextMap = { ...contractYieldsRef.current, [fullKey]: yieldRatio };
+            contractYieldsRef.current = nextMap;
+            setContractYields(nextMap);
+
+            if (propSym === selectedSymbolRef.current) {
+              const baseStakeVal = Math.max(0.35, parseFloat(settingsRef.current.stake || '0.35') || 0.35);
+              const scaledPayout = Number((baseStakeVal * (1 + yieldRatio)).toFixed(4));
+              setDynamicPayout(scaledPayout);
+              const bNum = propBarrier !== undefined ? parseInt(String(propBarrier), 10) : NaN;
+              if (propType === 'DIGITOVER' && !Number.isNaN(bNum)) {
+                setDynamicOverPayout(scaledPayout);
+                setDynamicOverPayouts((prev) => ({ ...prev, [bNum]: scaledPayout }));
+              } else if (propType === 'DIGITUNDER' && !Number.isNaN(bNum)) {
+                setDynamicUnderPayout(scaledPayout);
+                setDynamicUnderPayouts((prev) => ({ ...prev, [bNum]: scaledPayout }));
+              }
+            }
+          }
           return;
         }
 
@@ -997,7 +1141,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       (isVirtualShifted || isVirtualShiftedRef.current);
     const useVirtual = useVirtualHook || useVirtualShift;
 
-    if (!useVirtual && currentMartingaleLevel > 0) {
+    const payoutRatio = getContractYield(params.type, params.barrier);
+
+    if (!useVirtual && settingsRef.current.isRatioRecoveryEnabled) {
+      stake = getRatioRecoveryNextStake(ratioRecoveryStateRef.current, baseStake, payoutRatio);
+    } else if (!useVirtual && currentMartingaleLevel > 0) {
       if (executionSettings.isAutoMartingaleEnabled) {
         const realSettledStreak = historyRef.current
           .filter(t => !t.is_virtual_trade && t.status !== 'open')
@@ -1104,6 +1252,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           entry_tick: currentTicks[0]?.quote || 0,
           barrier: params.barrier,
           martingale_level: currentMartingaleLevel,
+          dynamic_payout: Number((stake * (1 + payoutRatio)).toFixed(4)),
           contract_id: result.data.contract_id
         };
         setHistory(prev => [newItem, ...prev]);
@@ -1122,7 +1271,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       toast({ variant: "destructive", title: "Execution Fault", description });
       return null;
     }
-  }, [executionSettings.stake, executionSettings.martingale, executionSettings.isAutoMartingaleEnabled, currentMartingaleLevel, authState.accounts, authState.activeAccountIndex, authState.currency, selectedSymbol, currentTicks, isHuntingInReal, isVirtualShifted, getSessionToken]);
+  }, [executionSettings.stake, executionSettings.martingale, executionSettings.isAutoMartingaleEnabled, currentMartingaleLevel, authState.accounts, authState.activeAccountIndex, authState.currency, selectedSymbol, currentTicks, isHuntingInReal, isVirtualShifted, getSessionToken, getContractYield]);
 
   useEffect(() => {
     if (!isMonitoringDex) {
@@ -1270,6 +1419,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       tickSample: executionSettings.tickSample,
       overBarrier: strategyParams.overBarrier,
       underBarrier: strategyParams.underBarrier,
+      minAccuracy: strategyParams.magicMinAccuracy,
       includeBacktest: false,
     });
     if (!result?.signal) return null;
@@ -1284,6 +1434,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     strategyType,
     strategyParams.overBarrier,
     strategyParams.underBarrier,
+    strategyParams.magicMinAccuracy,
     executionSettings.tickSample,
     selectedSymbol,
   ]);
@@ -1472,6 +1623,27 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             setIsMonitoringDex(activeSnapshot.isMonitoringDex);
             isMonitoringDexRef.current = activeSnapshot.isMonitoringDex;
           }
+        }
+
+        // Restore Ratio Recovery state if active
+        try {
+          const rawRatio = localStorage.getItem(RATIO_RECOVERY_STATE_KEY);
+          const parsedRatio = activeSnapshot?.ratioRecoveryState || (rawRatio ? JSON.parse(rawRatio) : null);
+          if (parsedRatio && typeof parsedRatio === 'object' && typeof parsedRatio.mode === 'number') {
+            const normalizedRatio: RatioRecoveryState = {
+              mode: Number(parsedRatio.mode) || 0,
+              consecutiveLossesInMode: Number(parsedRatio.consecutiveLossesInMode) || 0,
+              defaultStageLoss: Number(parsedRatio.defaultStageLoss) || 0,
+              modePoolTarget: Number(parsedRatio.modePoolTarget) || 0,
+              stepTargetProfit: Number(parsedRatio.stepTargetProfit) || 0,
+              modeLossesAccumulator: Number(parsedRatio.modeLossesAccumulator) || 0,
+              subLossPool: Number(parsedRatio.subLossPool) || 0,
+            };
+            ratioRecoveryStateRef.current = normalizedRatio;
+            setRatioRecoveryState(normalizedRatio);
+          }
+        } catch (ratioErr) {
+          console.error('Failed to restore ratio recovery state:', ratioErr);
         }
 
         // Always restore persisted Trade Timer unless user clicked Clear Trade History
@@ -1848,10 +2020,12 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             isVirtualShifted,
             consecutiveVirtualLosses,
             isHuntingInReal,
+            ratioRecoveryState,
             activeAccountIndex: authState.activeAccountIndex,
             activeAccountId: activeAcc?.account_id,
           })
         );
+        localStorage.setItem(RATIO_RECOVERY_STATE_KEY, JSON.stringify(ratioRecoveryState));
       } catch (err) {
         console.error('Failed to persist live trading state:', err);
       }
@@ -1873,6 +2047,53 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     isVirtualShifted,
     consecutiveVirtualLosses,
     isHuntingInReal,
+    ratioRecoveryState,
+  ]);
+
+  // Automatically fetch live Deriv contract proposals whenever connected, market, or barriers change
+  useEffect(() => {
+    if (!isConnected) return;
+    const overB = parseInt(strategyParams.overBarrier || '4', 10);
+    const underB = parseInt(strategyParams.underBarrier || '5', 10);
+    const dexB = parseInt(strategyParams.dexBarrier ?? '4', 10);
+    const matchD = parseInt(strategyParams.matchDigit || '0', 10);
+
+    const requests: Array<{ type: string; barrier?: number }> = [
+      { type: 'EVEN' },
+      { type: 'ODD' },
+      { type: 'OVER', barrier: Number.isNaN(overB) ? 4 : overB },
+      { type: 'UNDER', barrier: Number.isNaN(underB) ? 5 : underB },
+    ];
+
+    if (!Number.isNaN(dexB)) {
+      requests.push({ type: 'OVER', barrier: dexB });
+      requests.push({ type: 'UNDER', barrier: 9 - dexB });
+    }
+    if (!Number.isNaN(matchD)) {
+      requests.push({ type: 'MATCH', barrier: matchD });
+    }
+
+    const timers: NodeJS.Timeout[] = [];
+    requests.forEach((req, idx) => {
+      const t = setTimeout(() => {
+        fetchProposal(req.type, req.barrier);
+      }, 180 + idx * 140);
+      timers.push(t);
+    });
+
+    return () => {
+      timers.forEach((t) => clearTimeout(t));
+    };
+  }, [
+    isConnected,
+    selectedSymbol,
+    activeRobotId,
+    strategyType,
+    strategyParams.overBarrier,
+    strategyParams.underBarrier,
+    strategyParams.dexBarrier,
+    strategyParams.matchDigit,
+    fetchProposal,
   ]);
 
   useEffect(() => {
@@ -2085,7 +2306,16 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       authState, markets, currentTicks, history, selectedSymbol, setSelectedSymbol, 
       strategyType, setStrategyType, strategyParams, 
       setStrategyParams: (p) => setStrategyParams(v => ({...v, ...p})), 
-      executionSettings, setExecutionSettings: (s) => setExecutionSettings(v => ({...v, ...s})), 
+      executionSettings, setExecutionSettings: (s) => {
+        if (s.isRatioRecoveryEnabled === false) {
+          ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
+          setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
+          if (typeof window !== 'undefined') {
+            localStorage.removeItem(RATIO_RECOVERY_STATE_KEY);
+          }
+        }
+        setExecutionSettings(v => ({...v, ...s}));
+      }, 
       sessionProtocol, setSessionProtocol: (p) => setSessionProtocol(v => ({...v, ...p})), 
       setSaveSettingsEnabled,
       login, 
@@ -2100,6 +2330,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       clearHistory: () => {
         setHistory([]);
         historyRef.current = [];
+        ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
+        setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
         const isTradingRunning = isMonitoringRef.current || isMonitoringDexRef.current;
         const resetTimer = isTradingRunning
           ? { accumulatedMs: 0, startedAt: Date.now() }
@@ -2108,6 +2340,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         setTradeTimer(resetTimer);
         if (typeof window !== 'undefined') {
           localStorage.removeItem(TRADE_HISTORY_STORAGE_KEY);
+          localStorage.removeItem(RATIO_RECOVERY_STATE_KEY);
           if (isTradingRunning) {
             localStorage.setItem(TRADE_TIMER_STORAGE_KEY, JSON.stringify(resetTimer));
           } else {
@@ -2120,20 +2353,30 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       stopBotSession: () => setIsAutoTrading(false), switchAccount, 
       isInitializing, isAuthorizing, overrides: [], updateOverride: () => {}, 
       deleteOverride: () => {}, 
-      dynamicPayout: null, dynamicOverPayout: null, dynamicUnderPayout: null, 
-      dynamicOverPayouts: {}, dynamicUnderPayouts: {}, fetchProposal: () => {}, 
+      dynamicPayout, dynamicOverPayout, dynamicUnderPayout, 
+      dynamicOverPayouts, dynamicUnderPayouts, fetchProposal, 
       terminalMessage, setTerminalMessage, acknowledgeTerminalMessage: () => setTerminalMessage(null), 
       sessionStartingBalance: null, sessionStartTime: null, currentMartingaleLevel, 
       isWaitingForSignal: !magicSignal, activeRobotId, 
       setActiveRobotId, 
       matchedDigits, protocolStatus: {
         message: executionSettings.isLossHookEnabled
-          ? (isHuntingInReal ? `REAL NODE ACTIVE (RECOVERY LVL ${currentMartingaleLevel})` : `VIRTUAL NODE: ${consecutiveVirtualLosses}/${executionSettings.lossHook} LOSSES`)
-          : (activeRobotId === 'calculation_dex' && executionSettings.isVirtualShiftsEnabled)
-            ? (isVirtualShifted
-                ? `VIRTUAL SHIFT ACTIVE (MTG LVL ${currentMartingaleLevel} PAUSED)`
-                : `REAL ACCOUNT · ${consecutiveRealLosses}/${Math.max(1, parseInt(executionSettings.virtualShifts || '2', 10) || 2)} LOSSES TO SHIFT · LVL ${currentMartingaleLevel}`)
-            : (currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'BASE STRIKE ACTIVE'),
+          ? (isHuntingInReal
+              ? (executionSettings.isRatioRecoveryEnabled
+                  ? `REAL NODE ACTIVE · RATIO ${ratioRecoveryState.mode === 0 ? 'DEFAULT' : `MODE ${ratioRecoveryState.mode}`}`
+                  : `REAL NODE ACTIVE (RECOVERY LVL ${currentMartingaleLevel})`)
+              : `VIRTUAL NODE: ${consecutiveVirtualLosses}/${executionSettings.lossHook} LOSSES`)
+          : (activeRobotId === 'calculation_dex' && executionSettings.isVirtualShiftsEnabled && isVirtualShifted)
+            ? `VIRTUAL SHIFT ACTIVE (MTG LVL ${currentMartingaleLevel} PAUSED)`
+            : executionSettings.isRatioRecoveryEnabled
+              ? (ratioRecoveryState.mode === 0
+                  ? (ratioRecoveryState.defaultStageLoss > 0
+                      ? `RATIO DEFAULT STAGE · LOSS $${ratioRecoveryState.defaultStageLoss.toFixed(2)} (${ratioRecoveryState.consecutiveLossesInMode}/${executionSettings.ratioConsecutivesToSwitch || '3'})`
+                      : 'RATIO RECOVERY · DEFAULT STAGE')
+                  : `RATIO MODE ${ratioRecoveryState.mode} · TARGET $${ratioRecoveryState.modePoolTarget.toFixed(2)} (${ratioRecoveryState.subLossPool > 0 ? `SUB-RECOVERY $${ratioRecoveryState.subLossPool.toFixed(2)}` : `STEP $${ratioRecoveryState.stepTargetProfit.toFixed(2)}`})`)
+              : (activeRobotId === 'calculation_dex' && executionSettings.isVirtualShiftsEnabled)
+                ? `REAL ACCOUNT · ${consecutiveRealLosses}/${Math.max(1, parseInt(executionSettings.virtualShifts || '2', 10) || 2)} LOSSES TO SHIFT · LVL ${currentMartingaleLevel}`
+                : (currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'BASE STRIKE ACTIVE'),
       },
       isConnected,
       isReconnecting,
@@ -2164,7 +2407,10 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       savedTokens,
       removeSavedToken,
       tradeTimer,
-      isTradingActive: isMonitoring || isMonitoringDex
+      isTradingActive: isMonitoring || isMonitoringDex,
+      contractYields,
+      getContractYield,
+      ratioRecoveryState
     }}>
       {children}
     </DerivContext.Provider>

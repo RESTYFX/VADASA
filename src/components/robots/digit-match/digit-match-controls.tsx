@@ -10,6 +10,7 @@ import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Hash, Target as HunterIcon, Play, Square, Loader2, BarChart3, Settings2, ShieldAlert, Binary } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 
 export function DigitMatchControls() {
   const { 
@@ -62,7 +63,7 @@ export function DigitMatchControls() {
         <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-muted-foreground">Multiplier</Label>
-            <Input type="number" step="0.1" className="h-9 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring} />
+            <Input type="number" step="0.1" className="h-9 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring || executionSettings.isRatioRecoveryEnabled} />
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-green-500">Take Profit</Label>
@@ -137,6 +138,8 @@ export function DigitMatchControls() {
             </div>
           </div>
         )}
+
+        <RatioRecoveryControl disabled={isMonitoring} contractMode="match" />
 
         {isMonitoring && protocolStatus.message && (
           <div className="p-3 rounded-xl bg-primary/10 border border-primary/30 animate-in fade-in slide-in-from-top-2 duration-300">

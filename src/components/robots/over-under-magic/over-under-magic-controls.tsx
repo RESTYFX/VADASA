@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Checkbox } from '@/components/ui/checkbox';
 import { Wand2, Target as HunterIcon, TrendingUp, TrendingDown, Play, Square, Loader2, Binary, CircleDot, ShieldAlert, Zap, Bot, Hash, Sparkles, ShieldCheck, Globe, Percent } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { TARGET_NET_YIELDS } from '@/lib/simulation-engine';
+import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 
 export function OverUnderMagicControls() {
   const { 
@@ -20,7 +20,7 @@ export function OverUnderMagicControls() {
     executionSettings, setExecutionSettings, 
     isBotEnabled, setIsBotEnabled,
     isHunterEnabled, setIsHunterEnabled, isMonitoring, setIsMonitoring,
-    currentMartingaleLevel, protocolStatus, fetchProposal
+    currentMartingaleLevel, protocolStatus, fetchProposal, getContractYield
   } = useDeriv();
   
   const handleTrade = (type: string) => {
@@ -38,10 +38,10 @@ export function OverUnderMagicControls() {
     fetchProposal('UNDER', underBarrierValue);
   }, [overBarrierValue, underBarrierValue, fetchProposal]);
 
-  const overYield = TARGET_NET_YIELDS[`over_${overBarrierValue}`] ?? 0.82;
+  const overYield = getContractYield('OVER', overBarrierValue);
   const overPercent = (overYield * 100).toFixed(1);
 
-  const underYield = TARGET_NET_YIELDS[`under_${underBarrierValue}`] ?? 0.82;
+  const underYield = getContractYield('UNDER', underBarrierValue);
   const underPercent = (underYield * 100).toFixed(1);
 
   const multiMarketOptions = [
@@ -127,7 +127,7 @@ export function OverUnderMagicControls() {
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-muted-foreground">Multiplier</Label>
-            <Input type="number" step="0.1" className="h-9 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring} />
+            <Input type="number" step="0.1" className="h-9 font-code font-bold bg-background border-white/10" value={executionSettings.martingale} onChange={(e) => setExecutionSettings({ martingale: e.target.value })} disabled={isMonitoring || executionSettings.isRatioRecoveryEnabled} />
           </div>
           <div className="space-y-1.5">
             <Label className="text-[9px] font-bold uppercase text-red-500 flex items-center gap-1">
@@ -168,7 +168,7 @@ export function OverUnderMagicControls() {
                 <span className="text-[10px] font-bold uppercase">Enable Auto Recovery</span>
                 <Switch 
                   checked={executionSettings.isAutoMartingaleEnabled} 
-                  onCheckedChange={(val) => setExecutionSettings({ isAutoMartingaleEnabled: val })} 
+                  onCheckedChange={(val) => setExecutionSettings({ isAutoMartingaleEnabled: val, ...(val ? { isRatioRecoveryEnabled: false } : {}) })} 
                   disabled={isMonitoring}
                 />
               </div>
@@ -191,6 +191,8 @@ export function OverUnderMagicControls() {
              </div>
           </div>
         </div>
+
+        <RatioRecoveryControl disabled={isMonitoring} contractMode="over_under" />
 
         <div className="space-y-4 border-t border-white/5 pt-4">
            <Label className="text-[10px] font-black uppercase text-accent flex items-center gap-1.5 tracking-wider">

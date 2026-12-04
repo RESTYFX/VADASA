@@ -20,6 +20,7 @@ export function PriceAnalysisPanel() {
       tickSample: executionSettings.tickSample,
       overBarrier: strategyParams.overBarrier,
       underBarrier: strategyParams.underBarrier,
+      minAccuracy: strategyParams.magicMinAccuracy,
       includeBacktest: true,
     });
   }, [
@@ -29,6 +30,7 @@ export function PriceAnalysisPanel() {
     strategyType,
     strategyParams.overBarrier,
     strategyParams.underBarrier,
+    strategyParams.magicMinAccuracy,
   ]);
 
   if (!analysis) {
