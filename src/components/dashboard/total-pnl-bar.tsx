@@ -3,12 +3,14 @@
 import React from 'react';
 import { useDeriv } from '@/components/deriv-provider';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
+import { Label } from '@/components/ui/label';
 import { TrendingUp, TrendingDown, RotateCcw, Layers, Wallet } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export function TotalPnlBar() {
-  const { totalPnlState, resetTotalPnl, authState } = useDeriv();
-  const { totalPnl, sessionCount, tpHits, slHits } = totalPnlState;
+  const { totalPnlState, setTotalPnlEnabled, resetTotalPnl, authState } = useDeriv();
+  const { isEnabled, totalPnl, sessionCount, tpHits, slHits } = totalPnlState;
   const currency = authState.currency || 'USD';
   const hasData = totalPnl !== 0 || sessionCount > 0;
 
@@ -20,8 +22,18 @@ export function TotalPnlBar() {
   })}`;
 
   return (
-    <div className="bg-card border border-white/5 rounded-xl px-3 py-2.5 md:px-5 md:py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
-      <div className="flex items-center gap-4 sm:gap-6 min-w-0">
+    <div
+      className={cn(
+        "bg-card border rounded-xl px-3 py-2.5 md:px-5 md:py-3 shadow-sm flex flex-wrap items-center justify-between gap-3 transition-colors",
+        isEnabled ? "border-primary/25" : "border-white/5"
+      )}
+    >
+      <div
+        className={cn(
+          "flex items-center gap-4 sm:gap-6 min-w-0 transition-opacity",
+          !isEnabled && "opacity-50"
+        )}
+      >
         {/* Total PnL */}
         <div className="flex items-center gap-2.5 min-w-0">
           <div
@@ -89,21 +101,41 @@ export function TotalPnlBar() {
         </div>
       </div>
 
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={resetTotalPnl}
-        disabled={!hasData}
-        aria-label="Reset Total PnL"
-        className={cn(
-          "h-8 md:h-9 px-3 text-[10px] font-black uppercase tracking-wider border-white/10 bg-white/5 hover:bg-red-500/10 hover:text-red-400 hover:border-red-500/30 transition-colors shrink-0",
-          !hasData && "opacity-40 cursor-not-allowed hover:bg-white/5 hover:text-foreground hover:border-white/10"
-        )}
-      >
-        <RotateCcw className="w-3 h-3 mr-1.5" />
-        Reset Total PnL
-      </Button>
+      <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 px-2.5 h-8 md:h-9 rounded-lg border border-white/10 bg-white/5">
+          <Label
+            htmlFor="total-pnl-toggle"
+            className={cn(
+              "text-[10px] font-black uppercase tracking-wider cursor-pointer select-none leading-none",
+              isEnabled ? "text-primary" : "text-muted-foreground"
+            )}
+          >
+            {isEnabled ? "Enabled" : "Disabled"}
+          </Label>
+          <Switch
+            id="total-pnl-toggle"
+            checked={isEnabled}
+            onCheckedChange={setTotalPnlEnabled}
+            aria-label="Enable or disable Total PnL auto-session tracking"
+          />
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={resetTotalPnl}
+          disabled={!hasData}
+          aria-label="Reset Total PnL"
+          className={cn(
+            "h-8 md:h-9 px-3 text-[10px] font-black uppercase tracking-wider border-white/10 bg-white/5 hover:bg-red-500/10 hover:text-red-400 hover:border-red-500/30 transition-colors shrink-0",
+            !hasData && "opacity-40 cursor-not-allowed hover:bg-white/5 hover:text-foreground hover:border-white/10"
+          )}
+        >
+          <RotateCcw className="w-3 h-3 mr-1.5" />
+          Reset Total PnL
+        </Button>
+      </div>
     </div>
   );
 }

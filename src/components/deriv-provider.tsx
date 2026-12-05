@@ -31,6 +31,7 @@ const DEFAULT_SESSION_PROTOCOL: SessionProtocolSettings = {
 };
 
 const DEFAULT_TOTAL_PNL_STATE: TotalPnlState = {
+  isEnabled: false,
   totalPnl: 0,
   sessionCount: 0,
   tpHits: 0,
@@ -655,6 +656,40 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       const hitSl = !hitTp && sl > 0 && sessionNet <= -sl;
 
       if (hitTp || hitSl) {
+        if (!totalPnlStateRef.current.isEnabled) {
+          activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
+          activeTradeControllersRef.current.clear();
+
+          isMonitoringRef.current = false;
+          isMonitoringDexRef.current = false;
+          setIsMonitoring(false);
+          setIsMonitoringDex(false);
+          pendingTradesRef.current = [];
+          setIsAutoTrading(false);
+          setAuthState(prev => ({
+            ...prev,
+            balance: newBalance,
+            accounts: prev.accounts.map((acc, idx) =>
+              idx === prev.activeAccountIndex ? { ...acc, balance: newBalance } : acc
+            ),
+          }));
+
+          setTerminalMessage(
+            hitTp
+              ? {
+                  type: 'tp',
+                  title: 'TAKE PROFIT REACHED',
+                  description: `Target achieved! Session net profit reached +$${Math.abs(sessionNet).toFixed(2)}. Bot execution has been stopped.`,
+                }
+              : {
+                  type: 'sl',
+                  title: 'STOP LOSS TRIGGERED',
+                  description: `Stop loss limit reached. Session net loss hit -$${Math.abs(sessionNet).toFixed(2)}. Bot execution has been stopped.`,
+                }
+          );
+          return;
+        }
+
         isSessionResettingRef.current = true;
         isUnloadingRef.current = true;
         isIntentionalCloseRef.current = true;
@@ -683,6 +718,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         const roundedSessionNet = Math.round((sessionNet + Number.EPSILON) * 1000) / 1000;
         const prevPnl = totalPnlStateRef.current;
         const nextTotalPnl: TotalPnlState = {
+          isEnabled: true,
           totalPnl: Math.round((prevPnl.totalPnl + roundedSessionNet + Number.EPSILON) * 1000) / 1000,
           sessionCount: prevPnl.sessionCount + 1,
           tpHits: prevPnl.tpHits + (hitTp ? 1 : 0),
@@ -1649,6 +1685,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             const parsedPnl = JSON.parse(rawTotalPnl);
             if (parsedPnl && typeof parsedPnl === 'object') {
               const restoredPnl: TotalPnlState = {
+                isEnabled: typeof parsedPnl.isEnabled === 'boolean' ? parsedPnl.isEnabled : false,
                 totalPnl: Number.isFinite(Number(parsedPnl.totalPnl)) ? Number(parsedPnl.totalPnl) : 0,
                 sessionCount: Math.max(0, Math.floor(Number(parsedPnl.sessionCount) || 0)),
                 tpHits: Math.max(0, Math.floor(Number(parsedPnl.tpHits) || 0)),
@@ -2598,8 +2635,26 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       getContractYield,
       ratioRecoveryState,
       totalPnlState,
+      setTotalPnlEnabled: (enabled: boolean) => {
+        const next: TotalPnlState = {
+          ...totalPnlStateRef.current,
+          isEnabled: enabled,
+        };
+        totalPnlStateRef.current = next;
+        setTotalPnlState(next);
+        if (typeof window !== 'undefined' && !isSessionResettingRef.current) {
+          try {
+            localStorage.setItem(TOTAL_PNL_STORAGE_KEY, JSON.stringify(next));
+          } catch (err) {
+            console.error('Failed to persist Total PnL toggle:', err);
+          }
+        }
+      },
       resetTotalPnl: () => {
-        const cleared: TotalPnlState = { ...DEFAULT_TOTAL_PNL_STATE };
+        const cleared: TotalPnlState = {
+          ...DEFAULT_TOTAL_PNL_STATE,
+          isEnabled: totalPnlStateRef.current.isEnabled,
+        };
         totalPnlStateRef.current = cleared;
         setTotalPnlState(cleared);
         const nextProto: SessionProtocolSettings = {
@@ -2611,7 +2666,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         sessionProtocolRef.current = nextProto;
         setSessionProtocol(nextProto);
         if (typeof window !== 'undefined') {
-          localStorage.removeItem(TOTAL_PNL_STORAGE_KEY);
+          if (cleared.isEnabled) {
+            localStorage.setItem(TOTAL_PNL_STORAGE_KEY, JSON.stringify(cleared));
+          } else {
+            localStorage.removeItem(TOTAL_PNL_STORAGE_KEY);
+          }
           localStorage.setItem('deriv_protocol', JSON.stringify(nextProto));
         }
         toast({

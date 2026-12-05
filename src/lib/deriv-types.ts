@@ -180,6 +180,7 @@ export interface SessionProtocolSettings {
 }
 
 export interface TotalPnlState {
+  isEnabled: boolean;
   totalPnl: number;
   sessionCount: number;
   tpHits: number;
@@ -275,5 +276,6 @@ export interface DerivContextType {
   getContractYield: (type: string, barrier?: number | string) => number;
   ratioRecoveryState: RatioRecoveryState;
   totalPnlState: TotalPnlState;
+  setTotalPnlEnabled: (enabled: boolean) => void;
   resetTotalPnl: () => void;
 }
