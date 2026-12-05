@@ -179,6 +179,13 @@ export interface SessionProtocolSettings {
   dailyTargetAmount: string;
 }
 
+export interface TotalPnlState {
+  totalPnl: number;
+  sessionCount: number;
+  tpHits: number;
+  slHits: number;
+}
+
 export interface HistoricalAnalysisResult {
   totalSamples: number;
   discoveredPatterns: DiscoveredPattern[];
@@ -267,4 +274,6 @@ export interface DerivContextType {
   contractYields: Record<string, number>;
   getContractYield: (type: string, barrier?: number | string) => number;
   ratioRecoveryState: RatioRecoveryState;
+  totalPnlState: TotalPnlState;
+  resetTotalPnl: () => void;
 }

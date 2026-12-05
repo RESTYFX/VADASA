@@ -2,7 +2,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import type { MarketSymbol, Tick, AuthState, TradeHistoryItem, StrategyType, StrategyParams, ExecutionSettings, BalanceOverride, RobotId, DerivContextType, SessionProtocolSettings, HistoricalAnalysisResult, SavedToken, DiscoveredPattern } from '@/lib/deriv-types';
+import type { MarketSymbol, Tick, AuthState, TradeHistoryItem, StrategyType, StrategyParams, ExecutionSettings, BalanceOverride, RobotId, DerivContextType, SessionProtocolSettings, TotalPnlState, HistoricalAnalysisResult, SavedToken, DiscoveredPattern } from '@/lib/deriv-types';
 import { getDigit, getMarketPrecision, settleSimulatedTrade, calculateSimulationProfit, TARGET_NET_YIELDS } from '@/lib/simulation-engine';
 import { DEFAULT_RATIO_RECOVERY_STATE, type RatioRecoveryState, getContractYieldKey, getRatioRecoveryNextStake, stepRatioRecoveryState } from '@/lib/ratio-recovery';
 import { analyzeMagicBox } from '@/lib/magic-box-engine';
@@ -28,6 +28,13 @@ const DEFAULT_EXECUTION_SETTINGS: ExecutionSettings = {
 
 const DEFAULT_SESSION_PROTOCOL: SessionProtocolSettings = {
   isSaveSettingsEnabled: false, isAutoRefreshEnabled: false, refreshInterval: '30', refreshUnit: 'min', cumulativeProfit: 0, cumulativeLoss: 0, sessionCount: 0, isDailyTargetEnabled: false, dailyTargetAmount: '10'
+};
+
+const DEFAULT_TOTAL_PNL_STATE: TotalPnlState = {
+  totalPnl: 0,
+  sessionCount: 0,
+  tpHits: 0,
+  slHits: 0,
 };
 
 export function DerivProvider({ children }: { children: React.ReactNode }) {
@@ -79,6 +86,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     startedAt: null,
   });
   const [ratioRecoveryState, setRatioRecoveryState] = useState<RatioRecoveryState>(DEFAULT_RATIO_RECOVERY_STATE);
+  const [totalPnlState, setTotalPnlState] = useState<TotalPnlState>(DEFAULT_TOTAL_PNL_STATE);
   const [contractYields, setContractYields] = useState<Record<string, number>>({});
   const [dynamicPayout, setDynamicPayout] = useState<number | null>(null);
   const [dynamicOverPayout, setDynamicOverPayout] = useState<number | null>(null);
@@ -132,6 +140,9 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const isConnectedRef = useRef(isConnected);
   const tradeTimerRef = useRef(tradeTimer);
   const ratioRecoveryStateRef = useRef<RatioRecoveryState>(ratioRecoveryState);
+  const totalPnlStateRef = useRef<TotalPnlState>(totalPnlState);
+  const sessionProtocolRef = useRef<SessionProtocolSettings>(sessionProtocol);
+  const isSessionResettingRef = useRef<boolean>(false);
   const contractYieldsRef = useRef<Record<string, number>>(contractYields);
   const proposalSentAtRef = useRef<Record<string, number>>({});
 
@@ -140,6 +151,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const LIVE_TRADING_STATE_KEY = 'deriv_live_trading_state';
   const TRADE_TIMER_STORAGE_KEY = 'deriv_trade_timer';
   const RATIO_RECOVERY_STATE_KEY = 'deriv_ratio_recovery_state';
+  const TOTAL_PNL_STORAGE_KEY = 'deriv_total_pnl_state';
 
   const buildLiveTradingSnapshot = useCallback(() => {
     const currentAuth = authStateRef.current;
@@ -168,7 +180,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const writeRecoverySnapshot = useCallback(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isSessionResettingRef.current) return;
     try {
       const liveSnapshot = buildLiveTradingSnapshot();
       const normalizedHistory = historyRef.current.slice(0, 500).map((t) =>
@@ -492,7 +504,16 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     }
   }, [isConnected]);
 
+  useEffect(() => {
+    totalPnlStateRef.current = totalPnlState;
+  }, [totalPnlState]);
+
+  useEffect(() => {
+    sessionProtocolRef.current = sessionProtocol;
+  }, [sessionProtocol]);
+
   const handleSelfSettlement = useCallback((tick: Tick) => {
+    if (isSessionResettingRef.current) return;
     const pendingTrades = pendingTradesRef.current;
     if (pendingTrades.length === 0) return;
 
@@ -630,26 +651,154 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       const tp = parseFloat(settingsRef.current.takeProfit || '0');
       const sl = parseFloat(settingsRef.current.stopLoss || '0');
 
-      if (tp > 0 && sessionNet >= tp) {
-        setIsMonitoring(false);
-        setIsMonitoringDex(false);
+      const hitTp = tp > 0 && sessionNet >= tp;
+      const hitSl = !hitTp && sl > 0 && sessionNet <= -sl;
+
+      if (hitTp || hitSl) {
+        isSessionResettingRef.current = true;
+        isUnloadingRef.current = true;
+        isIntentionalCloseRef.current = true;
+
+        activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
+        activeTradeControllersRef.current.clear();
+
+        if (pingIntervalRef.current) {
+          clearInterval(pingIntervalRef.current);
+          pingIntervalRef.current = null;
+        }
+        if (connectTimeoutRef.current) {
+          clearTimeout(connectTimeoutRef.current);
+          connectTimeoutRef.current = null;
+        }
+        if (ws.current) {
+          ws.current.onclose = null;
+          ws.current.onerror = null;
+          ws.current.onmessage = null;
+          try {
+            ws.current.close();
+          } catch {}
+          ws.current = null;
+        }
+
+        const roundedSessionNet = Math.round((sessionNet + Number.EPSILON) * 1000) / 1000;
+        const prevPnl = totalPnlStateRef.current;
+        const nextTotalPnl: TotalPnlState = {
+          totalPnl: Math.round((prevPnl.totalPnl + roundedSessionNet + Number.EPSILON) * 1000) / 1000,
+          sessionCount: prevPnl.sessionCount + 1,
+          tpHits: prevPnl.tpHits + (hitTp ? 1 : 0),
+          slHits: prevPnl.slHits + (hitSl ? 1 : 0),
+        };
+        totalPnlStateRef.current = nextTotalPnl;
+        setTotalPnlState(nextTotalPnl);
+
+        const prevProto = sessionProtocolRef.current;
+        const nextProto: SessionProtocolSettings = {
+          ...prevProto,
+          cumulativeProfit: hitTp
+            ? Math.round(((prevProto.cumulativeProfit || 0) + Math.max(0, roundedSessionNet) + Number.EPSILON) * 1000) / 1000
+            : prevProto.cumulativeProfit || 0,
+          cumulativeLoss: hitSl
+            ? Math.round(((prevProto.cumulativeLoss || 0) + Math.abs(Math.min(0, roundedSessionNet)) + Number.EPSILON) * 1000) / 1000
+            : prevProto.cumulativeLoss || 0,
+          sessionCount: nextTotalPnl.sessionCount,
+        };
+        sessionProtocolRef.current = nextProto;
+        setSessionProtocol(nextProto);
+
+        const keepMonitoring = isMonitoringRef.current;
+        const keepMonitoringDex = isMonitoringDexRef.current;
+        const keepTrading = keepMonitoring || keepMonitoringDex;
+        const freshTimer = keepTrading
+          ? { accumulatedMs: 0, startedAt: Date.now() }
+          : { accumulatedMs: 0, startedAt: null };
+
+        const currentAuth = authStateRef.current;
+        const activeAcc = currentAuth.accounts[currentAuth.activeAccountIndex];
+        const updatedAccounts = currentAuth.accounts.map((acc, idx) =>
+          idx === currentAuth.activeAccountIndex ? { ...acc, balance: newBalance } : acc
+        );
+        const updatedAuth: AuthState = {
+          ...currentAuth,
+          accounts: updatedAccounts,
+          balance: newBalance,
+        };
+
+        const cleanSnapshot = {
+          savedAt: Date.now(),
+          reason: hitTp ? ('tp' as const) : ('sl' as const),
+          sessionDelta: roundedSessionNet,
+          sessionNumber: nextTotalPnl.sessionCount,
+          updatedTotalPnl: nextTotalPnl.totalPnl,
+          selectedSymbol: selectedSymbolRef.current,
+          activeRobotId: activeRobotIdRef.current,
+          strategyType: strategyTypeRef.current,
+          strategyParams: strategyParamsRef.current,
+          executionSettings: settingsRef.current,
+          isBotEnabled: isBotEnabledRef.current,
+          isHunterEnabled: isHunterEnabledRef.current,
+          isMonitoring: keepMonitoring,
+          isMonitoringDex: keepMonitoringDex,
+          currentMartingaleLevel: 0,
+          consecutiveRealLosses: 0,
+          isVirtualShifted: false,
+          consecutiveVirtualLosses: 0,
+          isHuntingInReal: false,
+          activeAccountIndex: currentAuth.activeAccountIndex,
+          activeAccountId: activeAcc?.account_id,
+          tradeTimer: freshTimer,
+          ratioRecoveryState: { ...DEFAULT_RATIO_RECOVERY_STATE },
+        };
+
+        // Reset session-scoped in-memory state
+        historyRef.current = [];
+        setHistory([]);
+        currentMartingaleLevelRef.current = 0;
+        setCurrentMartingaleLevel(0);
+        consecutiveRealLossesRef.current = 0;
+        setConsecutiveRealLosses(0);
+        isVirtualShiftedRef.current = false;
+        setIsVirtualShifted(false);
+        consecutiveVirtualLossesRef.current = 0;
+        setConsecutiveVirtualLosses(0);
+        isHuntingInRealRef.current = false;
+        setIsHuntingInReal(false);
         ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
         setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
-        setTerminalMessage({
-          type: 'tp',
-          title: 'Take Profit Target Reached',
-          description: `Neural target of $${tp.toFixed(2)} reached. Protocol placed in safe idle mode.`
-        });
-      } else if (sl > 0 && sessionNet <= -sl) {
-        setIsMonitoring(false);
-        setIsMonitoringDex(false);
-        ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
-        setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
-        setTerminalMessage({
-          type: 'sl',
-          title: 'Stop Loss Threshold Hit',
-          description: `Safety threshold of -$${sl.toFixed(2)} reached. Protocol terminated.`
-        });
+        tradeTimerRef.current = freshTimer;
+        setTradeTimer(freshTimer);
+        setAuthState(updatedAuth);
+        pendingTradesRef.current = [];
+        setIsAutoTrading(false);
+
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(TOTAL_PNL_STORAGE_KEY, JSON.stringify(nextTotalPnl));
+            localStorage.setItem('deriv_protocol', JSON.stringify(nextProto));
+            localStorage.setItem('deriv_auth', JSON.stringify(updatedAuth));
+            localStorage.removeItem(TRADE_HISTORY_STORAGE_KEY);
+            localStorage.removeItem(RATIO_RECOVERY_STATE_KEY);
+            if (keepTrading) {
+              localStorage.setItem(TRADE_TIMER_STORAGE_KEY, JSON.stringify(freshTimer));
+            } else {
+              localStorage.removeItem(TRADE_TIMER_STORAGE_KEY);
+            }
+            localStorage.setItem(LIVE_TRADING_STATE_KEY, JSON.stringify(cleanSnapshot));
+            sessionStorage.setItem(
+              RECOVERY_SNAPSHOT_KEY,
+              JSON.stringify({
+                ...cleanSnapshot,
+                history: [],
+              })
+            );
+          } catch (storageErr) {
+            console.error('Failed to persist session rollover state:', storageErr);
+          }
+
+          setTimeout(() => {
+            window.location.reload();
+          }, 80);
+        }
+        return;
       }
       setAuthState(prev => ({ ...prev, balance: newBalance }));
     }
@@ -1129,6 +1278,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   }, [currentTicks.length > 0 ? currentTicks[0].epoch : null, isMonitoringDex, activeRobotId, strategyParams.dexTickCount, strategyParams.dexAnalysisMode, strategyParams.dexBarrier, strategyParams.dexPatternMinLen, strategyParams.dexPatternMaxLen, processHistoricalData]);
 
   const placeTrade = useCallback(async (params: { type: string; barrier?: number }) => {
+    if (isSessionResettingRef.current) return null;
     const baseStake = parseFloat(executionSettings.stake);
     if (!Number.isFinite(baseStake) || baseStake <= 0) return null;
     let stake = baseStake;
@@ -1486,7 +1636,31 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         const tokens = localStorage.getItem('deriv_saved_tokens');
 
         if (tokens) setSavedTokens(JSON.parse(tokens));
-        if (savedProtocol) setSessionProtocol(JSON.parse(savedProtocol));
+        if (savedProtocol) {
+          const parsedProto = { ...DEFAULT_SESSION_PROTOCOL, ...JSON.parse(savedProtocol) };
+          setSessionProtocol(parsedProto);
+          sessionProtocolRef.current = parsedProto;
+        }
+
+        // Always restore Total PnL & session count unless explicitly reset by the user
+        try {
+          const rawTotalPnl = localStorage.getItem(TOTAL_PNL_STORAGE_KEY);
+          if (rawTotalPnl) {
+            const parsedPnl = JSON.parse(rawTotalPnl);
+            if (parsedPnl && typeof parsedPnl === 'object') {
+              const restoredPnl: TotalPnlState = {
+                totalPnl: Number.isFinite(Number(parsedPnl.totalPnl)) ? Number(parsedPnl.totalPnl) : 0,
+                sessionCount: Math.max(0, Math.floor(Number(parsedPnl.sessionCount) || 0)),
+                tpHits: Math.max(0, Math.floor(Number(parsedPnl.tpHits) || 0)),
+                slHits: Math.max(0, Math.floor(Number(parsedPnl.slHits) || 0)),
+              };
+              totalPnlStateRef.current = restoredPnl;
+              setTotalPnlState(restoredPnl);
+            }
+          }
+        } catch (pnlErr) {
+          console.error('Failed to restore Total PnL state:', pnlErr);
+        }
 
         const proto = savedProtocol ? JSON.parse(savedProtocol) : DEFAULT_SESSION_PROTOCOL;
         let savedPrefs: any = null;
@@ -1720,10 +1894,22 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
                 connect(activeAcc.account_id);
               }
               if (recoverySnapshot) {
-                toast({
-                  title: 'Connection Restored',
-                  description: 'System auto-refreshed and trading state has resumed.',
-                });
+                if (recoverySnapshot.reason === 'tp' || recoverySnapshot.reason === 'sl') {
+                  const isTp = recoverySnapshot.reason === 'tp';
+                  const delta = Number(recoverySnapshot.sessionDelta) || 0;
+                  const tot = Number(recoverySnapshot.updatedTotalPnl) || 0;
+                  const sNum = Number(recoverySnapshot.sessionNumber) || 1;
+                  const resumed = Boolean(recoverySnapshot.isMonitoring || recoverySnapshot.isMonitoringDex);
+                  toast({
+                    title: `${isTp ? 'Take Profit' : 'Stop Loss'} Hit · Session #${sNum}`,
+                    description: `Session ${delta >= 0 ? '+' : ''}$${delta.toFixed(2)} added to Total PnL (${tot >= 0 ? '+' : ''}$${tot.toFixed(2)}). ${resumed ? 'Refreshed & continuing trading.' : 'Session refreshed.'}`,
+                  });
+                } else {
+                  toast({
+                    title: 'Connection Restored',
+                    description: 'System auto-refreshed and trading state has resumed.',
+                  });
+                }
               }
             } else {
               localStorage.removeItem('deriv_auth');
@@ -1950,7 +2136,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
   // Continuously persist trade history until user clicks Clear Trade History
   useEffect(() => {
-    if (!isInitializing && typeof window !== 'undefined') {
+    if (!isInitializing && !isSessionResettingRef.current && typeof window !== 'undefined') {
       try {
         localStorage.setItem(TRADE_HISTORY_STORAGE_KEY, JSON.stringify(history.slice(0, 500)));
       } catch (err) {
@@ -1961,7 +2147,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
   // Sync Trade Duration Timer with Start/Stop state (only resets on Clear Trade History)
   useEffect(() => {
-    if (isInitializing) return;
+    if (isInitializing || isSessionResettingRef.current) return;
     const isTradingRunning = isMonitoring || isMonitoringDex;
     setTradeTimer((prev) => {
       if (isTradingRunning) {
@@ -1984,7 +2170,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   // Continuously persist Trade Timer across refreshes and glitches
   useEffect(() => {
     tradeTimerRef.current = tradeTimer;
-    if (!isInitializing && typeof window !== 'undefined') {
+    if (!isInitializing && !isSessionResettingRef.current && typeof window !== 'undefined') {
       try {
         if (tradeTimer.accumulatedMs === 0 && tradeTimer.startedAt === null) {
           localStorage.removeItem(TRADE_TIMER_STORAGE_KEY);
@@ -1999,7 +2185,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
   // Continuously persist live trading state so Start Trading and martingale/shift progress survive any refresh
   useEffect(() => {
-    if (!isInitializing && authState.isLoggedIn && typeof window !== 'undefined') {
+    if (!isInitializing && !isSessionResettingRef.current && authState.isLoggedIn && typeof window !== 'undefined') {
       try {
         const activeAcc = authState.accounts[authState.activeAccountIndex];
         localStorage.setItem(
@@ -2097,7 +2283,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   useEffect(() => {
-    if (!isInitializing) {
+    if (!isInitializing && !isSessionResettingRef.current) {
       localStorage.setItem('deriv_auth', JSON.stringify(authState));
       localStorage.setItem('deriv_protocol', JSON.stringify(sessionProtocol));
 
@@ -2410,7 +2596,29 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       isTradingActive: isMonitoring || isMonitoringDex,
       contractYields,
       getContractYield,
-      ratioRecoveryState
+      ratioRecoveryState,
+      totalPnlState,
+      resetTotalPnl: () => {
+        const cleared: TotalPnlState = { ...DEFAULT_TOTAL_PNL_STATE };
+        totalPnlStateRef.current = cleared;
+        setTotalPnlState(cleared);
+        const nextProto: SessionProtocolSettings = {
+          ...sessionProtocolRef.current,
+          cumulativeProfit: 0,
+          cumulativeLoss: 0,
+          sessionCount: 0,
+        };
+        sessionProtocolRef.current = nextProto;
+        setSessionProtocol(nextProto);
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem(TOTAL_PNL_STORAGE_KEY);
+          localStorage.setItem('deriv_protocol', JSON.stringify(nextProto));
+        }
+        toast({
+          title: 'Total PnL Reset',
+          description: 'Total PnL and session count have been reset to zero.',
+        });
+      }
     }}>
       {children}
     </DerivContext.Provider>
