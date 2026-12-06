@@ -61,6 +61,68 @@ export function calcRecoveryStake(targetProfit: number, payoutRatio: number): nu
 }
 
 /**
+ * Sums the consecutive settled real/demo losses from newest trade backward,
+ * ignoring virtual, open, and interrupted ('nil') trades and stopping immediately
+ * at the first winning trade or once `martingaleLevel` losses are counted.
+ */
+export function calcAutoMartingaleLoss(
+  history: ReadonlyArray<{
+    is_virtual_trade?: boolean;
+    status: string;
+    stake: number;
+    profit?: number;
+  }>,
+  martingaleLevel: number
+): number {
+  if (!Number.isFinite(martingaleLevel) || martingaleLevel <= 0) {
+    return 0;
+  }
+  const maxCount = Math.floor(martingaleLevel);
+  let totalLoss = 0;
+  let counted = 0;
+
+  for (const item of history) {
+    if (!item || item.is_virtual_trade) continue;
+    if (item.status === 'open' || item.status === 'nil') continue;
+    if (item.status === 'won') break;
+    if (item.status === 'lost') {
+      const lossAmt =
+        item.profit !== undefined && Number.isFinite(item.profit) && item.profit < 0
+          ? Math.abs(item.profit)
+          : Math.abs(Number(item.stake) || 0);
+      totalLoss += lossAmt;
+      counted += 1;
+      if (counted >= maxCount) break;
+    }
+  }
+
+  return round4(totalLoss);
+}
+
+/**
+ * Calculates the exact next trade stake for Auto Martingale using the selected
+ * contract's payout ratio so that winning recovers 100% of the accumulated loss.
+ */
+export function getAutoMartingaleNextStake(
+  history: ReadonlyArray<{
+    is_virtual_trade?: boolean;
+    status: string;
+    stake: number;
+    profit?: number;
+  }>,
+  martingaleLevel: number,
+  baseStake: number,
+  payoutRatio: number
+): number {
+  const safeBase = Math.max(RATIO_MIN_STAKE, round2(baseStake || RATIO_MIN_STAKE));
+  const totalLoss = calcAutoMartingaleLoss(history, martingaleLevel);
+  if (totalLoss <= 0.005) {
+    return safeBase;
+  }
+  return calcRecoveryStake(totalLoss, payoutRatio);
+}
+
+/**
  * Determines the exact next trade stake according to the current Ratio Recovery state:
  * - Mode 0 (Default Stage):
  *   - No loss yet -> baseStake

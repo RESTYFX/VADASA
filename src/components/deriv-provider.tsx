@@ -4,7 +4,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import type { MarketSymbol, Tick, AuthState, TradeHistoryItem, StrategyType, StrategyParams, ExecutionSettings, BalanceOverride, RobotId, DerivContextType, SessionProtocolSettings, TotalPnlState, HistoricalAnalysisResult, SavedToken, DiscoveredPattern } from '@/lib/deriv-types';
 import { getDigit, getMarketPrecision, settleSimulatedTrade, calculateSimulationProfit, TARGET_NET_YIELDS } from '@/lib/simulation-engine';
-import { DEFAULT_RATIO_RECOVERY_STATE, type RatioRecoveryState, getContractYieldKey, getRatioRecoveryNextStake, stepRatioRecoveryState } from '@/lib/ratio-recovery';
+import { DEFAULT_RATIO_RECOVERY_STATE, type RatioRecoveryState, calcAutoMartingaleLoss, getAutoMartingaleNextStake, getContractYieldKey, getRatioRecoveryNextStake, stepRatioRecoveryState } from '@/lib/ratio-recovery';
 import { analyzeMagicBox } from '@/lib/magic-box-engine';
 import { toast } from "@/hooks/use-toast";
 
@@ -541,10 +541,29 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       };
     });
 
+    const sessionProfitBefore = historyRef.current
+      .filter(t => !t.is_virtual_trade && t.status !== 'nil' && t.status !== 'open')
+      .reduce((acc, t) => acc + (t.profit || 0), 0);
+
+    const settledHistory = historyRef.current.map(t => {
+      const update = results.find(r => r.id === t.id);
+      return update ? { ...t, ...update } : t;
+    });
+    historyRef.current = settledHistory;
     setHistory(prev => prev.map(t => {
       const update = results.find(r => r.id === t.id);
       return update ? { ...t, ...update } : t;
     }));
+
+    const updateMartingaleLevel = (next: number) => {
+      currentMartingaleLevelRef.current = next;
+      setCurrentMartingaleLevel(next);
+    };
+    const advanceMartingaleLevel = (maxM: number) => {
+      const next = currentMartingaleLevelRef.current + 1;
+      const wrapped = maxM > 0 && next > maxM ? 0 : next;
+      updateMartingaleLevel(wrapped);
+    };
 
     // Protocol State Machine
     const lastTrade = pendingTrades[0];
@@ -568,14 +587,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         } else {
           // REAL PHASE LOGIC
           if (won) {
-            setCurrentMartingaleLevel(0);
+            updateMartingaleLevel(0);
             setIsHuntingInReal(false); // Return to virtual hunt
             setConsecutiveVirtualLosses(0);
           } else {
-            setCurrentMartingaleLevel(prev => {
-              const next = prev + 1;
-              return maxM > 0 && next > maxM ? 0 : next;
-            });
+            advanceMartingaleLevel(maxM);
           }
         }
       } else if (activeRobotIdRef.current === 'calculation_dex' && settingsRef.current.isVirtualShiftsEnabled) {
@@ -591,16 +607,13 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         } else {
           // Real account trade settled
           if (won) {
-            setCurrentMartingaleLevel(0);
+            updateMartingaleLevel(0);
             consecutiveRealLossesRef.current = 0;
             setConsecutiveRealLosses(0);
             isVirtualShiftedRef.current = false;
             setIsVirtualShifted(false);
           } else {
-            setCurrentMartingaleLevel(prev => {
-              const next = prev + 1;
-              return maxM > 0 && next > maxM ? 0 : next;
-            });
+            advanceMartingaleLevel(maxM);
             const threshold = Math.max(1, parseInt(settingsRef.current.virtualShifts || '2', 10) || 2);
             const nextLosses = consecutiveRealLossesRef.current + 1;
             if (nextLosses >= threshold) {
@@ -616,13 +629,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         }
       } else {
         // STANDARD TRADING LOGIC
-        if (won) setCurrentMartingaleLevel(0);
-        else {
-          setCurrentMartingaleLevel(prev => {
-            const next = prev + 1;
-            return maxM > 0 && next > maxM ? 0 : next;
-          });
-        }
+        if (won) updateMartingaleLevel(0);
+        else advanceMartingaleLevel(maxM);
       }
     }
 
@@ -639,14 +647,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       ratioRecoveryStateRef.current = nextRatio;
       setRatioRecoveryState(nextRatio);
       if (nextRatio.mode === 0 && nextRatio.defaultStageLoss === 0) {
-        setCurrentMartingaleLevel(0);
+        updateMartingaleLevel(0);
       }
     }
 
     if (hasRealTrade) {
-      const sessionProfitBefore = historyRef.current
-        .filter(t => !t.is_virtual_trade && t.status !== 'nil' && t.status !== 'open')
-        .reduce((acc, t) => acc + (t.profit || 0), 0);
       const sessionNet = sessionProfitBefore + totalBatchProfit;
 
       const tp = parseFloat(settingsRef.current.takeProfit || '0');
@@ -1328,18 +1333,15 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     const useVirtual = useVirtualHook || useVirtualShift;
 
     const payoutRatio = getContractYield(params.type, params.barrier);
+    const activeMtgLevel = currentMartingaleLevelRef.current;
 
     if (!useVirtual && settingsRef.current.isRatioRecoveryEnabled) {
       stake = getRatioRecoveryNextStake(ratioRecoveryStateRef.current, baseStake, payoutRatio);
-    } else if (!useVirtual && currentMartingaleLevel > 0) {
-      if (executionSettings.isAutoMartingaleEnabled) {
-        const realSettledStreak = historyRef.current
-          .filter(t => !t.is_virtual_trade && t.status !== 'open')
-          .slice(0, currentMartingaleLevel);
-        const totalRealLoss = realSettledStreak.reduce((acc, t) => acc + Math.abs(t.stake), 0);
-        stake = totalRealLoss > 0 ? totalRealLoss / 0.86 : baseStake;
+    } else if (!useVirtual && activeMtgLevel > 0) {
+      if (settingsRef.current.isAutoMartingaleEnabled) {
+        stake = getAutoMartingaleNextStake(historyRef.current, activeMtgLevel, baseStake, payoutRatio);
       } else {
-        stake = baseStake * Math.pow(parseFloat(executionSettings.martingale), currentMartingaleLevel);
+        stake = baseStake * Math.pow(parseFloat(executionSettings.martingale), activeMtgLevel);
       }
     }
 
@@ -1358,6 +1360,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         martingale_level: 0,
         is_virtual_trade: true
       };
+      historyRef.current = [virtualItem, ...historyRef.current];
       setHistory(prev => [virtualItem, ...prev]);
       return virtualItem;
     }
@@ -1437,10 +1440,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           entry_epoch: Date.now() / 1000,
           entry_tick: currentTicks[0]?.quote || 0,
           barrier: params.barrier,
-          martingale_level: currentMartingaleLevel,
+          martingale_level: activeMtgLevel,
           dynamic_payout: Number((stake * (1 + payoutRatio)).toFixed(4)),
           contract_id: result.data.contract_id
         };
+        historyRef.current = [newItem, ...historyRef.current];
         setHistory(prev => [newItem, ...prev]);
         return newItem;
       } else {
@@ -2599,7 +2603,9 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
                   : `RATIO MODE ${ratioRecoveryState.mode} · TARGET $${ratioRecoveryState.modePoolTarget.toFixed(2)} (${ratioRecoveryState.subLossPool > 0 ? `SUB-RECOVERY $${ratioRecoveryState.subLossPool.toFixed(2)}` : `STEP $${ratioRecoveryState.stepTargetProfit.toFixed(2)}`})`)
               : (activeRobotId === 'calculation_dex' && executionSettings.isVirtualShiftsEnabled)
                 ? `REAL ACCOUNT · ${consecutiveRealLosses}/${Math.max(1, parseInt(executionSettings.virtualShifts || '2', 10) || 2)} LOSSES TO SHIFT · LVL ${currentMartingaleLevel}`
-                : (currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'BASE STRIKE ACTIVE'),
+                : executionSettings.isAutoMartingaleEnabled && currentMartingaleLevel > 0
+                  ? `AUTO MTG LVL ${currentMartingaleLevel} · RECOVER $${calcAutoMartingaleLoss(history, currentMartingaleLevel).toFixed(2)}`
+                  : (currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'BASE STRIKE ACTIVE'),
       },
       isConnected,
       isReconnecting,

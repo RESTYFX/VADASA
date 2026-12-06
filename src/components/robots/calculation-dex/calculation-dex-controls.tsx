@@ -9,9 +9,10 @@ import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Calculator, Play, Loader2, Binary, Layers, Target, Microscope, Hash, TrendingUp, Square, Zap, History, ShieldAlert, Ghost, ArrowLeftRight } from 'lucide-react';
+import { Calculator, Play, Loader2, Binary, Layers, Target, Microscope, Hash, TrendingUp, Square, Zap, History, ShieldAlert, Ghost, ArrowLeftRight, Percent } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
+import { calcAutoMartingaleLoss, calcRecoveryStake, getAutoMartingaleNextStake, getContractYieldKey } from '@/lib/ratio-recovery';
 
 export function CalculationDexControls() {
   const { 
@@ -19,7 +20,8 @@ export function CalculationDexControls() {
     isAnalyzingDex, fetchHistoricalData,
     selectedSymbol, isMonitoringDex, setIsMonitoringDex,
     historicalAnalysis, executionSettings, setExecutionSettings,
-    protocolStatus
+    protocolStatus, history, currentMartingaleLevel,
+    contractYields, getContractYield
   } = useDeriv();
 
   const handleRunDiscovery = () => {
@@ -28,6 +30,36 @@ export function CalculationDexControls() {
   };
 
   const hasPatterns = historicalAnalysis && historicalAnalysis.discoveredPatterns.length > 0;
+  const parsedBarrier = parseInt(strategyParams.dexBarrier ?? '4', 10);
+  const dexOverBarrier = Number.isNaN(parsedBarrier) ? 4 : Math.max(0, Math.min(8, parsedBarrier));
+  const dexUnderBarrier = 9 - dexOverBarrier;
+  const baseStakeVal = Math.max(0.35, parseFloat(executionSettings.stake || '0.35') || 0.35);
+
+  const dexContracts: Array<{ label: string; type: 'even' | 'odd' | 'over' | 'under'; barrier?: number }> =
+    strategyParams.dexAnalysisMode === 'over_under'
+      ? [
+          { label: `OVER ${dexOverBarrier}`, type: 'over', barrier: dexOverBarrier },
+          { label: `UNDER ${dexUnderBarrier}`, type: 'under', barrier: dexUnderBarrier },
+        ]
+      : [
+          { label: 'EVEN', type: 'even' },
+          { label: 'ODD', type: 'odd' },
+        ];
+
+  const bestOutcome = historicalAnalysis?.discoveredPatterns?.[0]?.bestOutcome || '';
+  const activeContract = (() => {
+    if (strategyParams.dexAnalysisMode === 'over_under') {
+      if (bestOutcome.startsWith('UNDER')) return dexContracts[1];
+      return dexContracts[0];
+    }
+    if (bestOutcome === 'ODD') return dexContracts[1];
+    return dexContracts[0];
+  })();
+
+  const activePayoutRatio = getContractYield(activeContract.type, activeContract.barrier);
+  const activeAccumLoss = calcAutoMartingaleLoss(history, currentMartingaleLevel);
+  const nextAutoMtgStake = getAutoMartingaleNextStake(history, currentMartingaleLevel, baseStakeVal, activePayoutRatio);
+  const firstRecoveryStake = calcRecoveryStake(baseStakeVal, activePayoutRatio);
 
   return (
     <Card className="shadow-md h-full border-primary/20 bg-card overflow-hidden">
@@ -65,19 +97,74 @@ export function CalculationDexControls() {
 
         {/* Step 2: Auto Martingale Toggle */}
         <div className="space-y-4 border-t border-white/5 pt-4">
-           <Label className="text-[10px] font-black uppercase text-accent flex items-center gap-1.5 tracking-wider">
-             <ShieldAlert className="w-3.5 h-3.5" /> Auto Martingale Protocol (86% Recovery)
-           </Label>
-           <div className="flex items-center justify-between p-3 bg-white/5 rounded-xl border border-white/10">
-              <div className="flex flex-col">
-                <span className="text-[10px] font-bold uppercase text-foreground">Enable Recovery Only Mode</span>
-                <p className="text-[8px] text-muted-foreground uppercase italic leading-none mt-1">Calculates stake to recoup losses without seeking extra profit</p>
+           <div className="flex items-center justify-between gap-2 flex-wrap">
+             <Label className="text-[10px] font-black uppercase text-accent flex items-center gap-1.5 tracking-wider">
+               <ShieldAlert className="w-3.5 h-3.5" /> Auto Martingale Protocol
+             </Label>
+             <div className="flex items-center gap-2 flex-wrap justify-end">
+               {dexContracts.map((item) => {
+                 const key = `${selectedSymbol}_${getContractYieldKey(item.type, item.barrier)}`;
+                 const isLive = contractYields[key] !== undefined;
+                 const ratio = getContractYield(item.type, item.barrier);
+                 return (
+                   <span
+                     key={item.label}
+                     className="text-[9px] font-code font-bold px-2 py-0.5 rounded bg-white/5 border border-white/10 text-green-400 flex items-center gap-1"
+                     title={isLive ? 'Live Deriv contract payout' : 'Standard contract payout'}
+                   >
+                     <Percent className="w-2.5 h-2.5" />
+                     {item.label}: {(ratio * 100).toFixed(1)}%
+                   </span>
+                 );
+               })}
+             </div>
+           </div>
+           <div className="p-3 bg-white/5 rounded-xl border border-white/10 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-bold uppercase text-foreground">Enable Dynamic Payout Recovery</span>
+                  <p className="text-[8px] text-muted-foreground uppercase italic leading-none mt-1">
+                    Uses selected contract payout (%) to calculate the exact stake that recovers losses on a win
+                  </p>
+                </div>
+                <Switch 
+                  checked={executionSettings.isAutoMartingaleEnabled} 
+                  onCheckedChange={(val) => setExecutionSettings({ isAutoMartingaleEnabled: val, ...(val ? { isRatioRecoveryEnabled: false } : {}) })}
+                  disabled={isMonitoringDex}
+                />
               </div>
-              <Switch 
-                checked={executionSettings.isAutoMartingaleEnabled} 
-                onCheckedChange={(val) => setExecutionSettings({ isAutoMartingaleEnabled: val, ...(val ? { isRatioRecoveryEnabled: false } : {}) })}
-                disabled={isMonitoringDex}
-              />
+
+              {executionSettings.isAutoMartingaleEnabled && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-lg bg-background/80 border border-white/5 text-[9px] font-code animate-in slide-in-from-top-2 duration-200">
+                  <div>
+                    <span className="text-muted-foreground uppercase block">Contract</span>
+                    <span className="font-black text-foreground">{activeContract.label}</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground uppercase block">Payout</span>
+                    <span className="font-black text-green-400">{(activePayoutRatio * 100).toFixed(1)}%</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground uppercase block">Accum. Loss</span>
+                    <span className={cn("font-black", activeAccumLoss > 0 ? "text-red-400" : "text-muted-foreground")}>
+                      ${activeAccumLoss.toFixed(2)}{currentMartingaleLevel > 0 ? ` (${currentMartingaleLevel}L)` : ''}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground uppercase block">
+                      {activeAccumLoss > 0 ? 'Recovery Stake' : 'Next Stake'}
+                    </span>
+                    <span className="font-black text-primary">
+                      ${nextAutoMtgStake.toFixed(2)}
+                    </span>
+                    {activeAccumLoss === 0 && (
+                      <span className="text-[8px] text-muted-foreground block leading-tight">
+                        After 1L: ${firstRecoveryStake.toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
            </div>
         </div>
 
