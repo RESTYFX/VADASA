@@ -119,6 +119,7 @@ export type ExecutionSettings = {
   takeProfit: string;
   stopLoss: string;
   maxMartingale: string;
+  maxMartingaleAction?: 'reset' | 'stop';
   virtualHook: string;
   lossHook: string;
   isVirtualHookEnabled: boolean;

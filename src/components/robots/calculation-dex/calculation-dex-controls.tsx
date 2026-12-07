@@ -76,7 +76,7 @@ export function CalculationDexControls() {
       </CardHeader>
       <CardContent className="p-3 md:p-6 space-y-8">
         {/* Step 1: Core Financial Parameters */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
            <div className="space-y-1.5">
               <Label className="text-[9px] font-bold uppercase text-muted-foreground">Stake ($)</Label>
               <Input type="number" step="0.01" className="h-10 font-code font-bold bg-background border-white/10" value={executionSettings.stake} onChange={(e) => setExecutionSettings({ stake: e.target.value })} disabled={isMonitoringDex} />
@@ -92,6 +92,69 @@ export function CalculationDexControls() {
            <div className="space-y-1.5">
               <Label className="text-[9px] font-bold uppercase text-red-500">Stop Loss</Label>
               <Input type="number" className="h-10 font-code font-bold border-red-500/30 bg-background" value={executionSettings.stopLoss} onChange={(e) => setExecutionSettings({ stopLoss: e.target.value })} disabled={isMonitoringDex} />
+           </div>
+           <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-1">
+                <Label className="text-[9px] font-bold uppercase text-amber-400">Max Martingale</Label>
+                {currentMartingaleLevel > 0 && (
+                  <span className="text-[9px] font-code font-black text-amber-400 tabular-nums">
+                    {currentMartingaleLevel}/{executionSettings.maxMartingale || '∞'}
+                  </span>
+                )}
+              </div>
+              <Input
+                type="number"
+                min="1"
+                step="1"
+                placeholder="e.g. 10"
+                className="h-10 font-code font-bold border-amber-500/30 bg-background"
+                value={executionSettings.maxMartingale}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw === '') {
+                    setExecutionSettings({ maxMartingale: '' });
+                    return;
+                  }
+                  const num = parseInt(raw, 10);
+                  if (!Number.isNaN(num)) {
+                    setExecutionSettings({ maxMartingale: String(Math.max(1, num)) });
+                  }
+                }}
+                disabled={isMonitoringDex}
+              />
+           </div>
+           <div className="space-y-1.5">
+              <Label className="text-[9px] font-bold uppercase text-amber-400">Max Mtg Action</Label>
+              <div className="grid grid-cols-2 gap-1.5 h-10 p-1 rounded-md border border-amber-500/30 bg-background">
+                <button
+                  type="button"
+                  disabled={isMonitoringDex}
+                  onClick={() => setExecutionSettings({ maxMartingaleAction: 'reset' })}
+                  className={cn(
+                    "rounded text-[10px] font-black uppercase tracking-wider transition-colors",
+                    (executionSettings.maxMartingaleAction ?? 'reset') === 'reset'
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground hover:bg-white/5",
+                    isMonitoringDex && "opacity-50 cursor-not-allowed"
+                  )}
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  disabled={isMonitoringDex}
+                  onClick={() => setExecutionSettings({ maxMartingaleAction: 'stop' })}
+                  className={cn(
+                    "rounded text-[10px] font-black uppercase tracking-wider transition-colors",
+                    executionSettings.maxMartingaleAction === 'stop'
+                      ? "bg-red-500 text-white shadow-sm"
+                      : "text-muted-foreground hover:text-foreground hover:bg-white/5",
+                    isMonitoringDex && "opacity-50 cursor-not-allowed"
+                  )}
+                >
+                  Stop
+                </button>
+              </div>
            </div>
         </div>
 

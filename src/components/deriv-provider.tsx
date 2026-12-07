@@ -23,7 +23,7 @@ const DEFAULT_STRATEGY_PARAMS: StrategyParams = {
 };
 
 const DEFAULT_EXECUTION_SETTINGS: ExecutionSettings = {
-  stake: '0.35', ticks: '1', martingale: '2.1', takeProfit: '15', stopLoss: '30', maxMartingale: '10', virtualHook: '1', lossHook: '1', isVirtualHookEnabled: false, isLossHookEnabled: false, isVirtualShiftsEnabled: false, virtualShifts: '2', tradeOver: true, tradeUnder: true, consecutiveCount: '1', delayTicks: '0', virtualLoss: '0', tickSample: '100', digitsToAnalyze: '1', singleMartingale: false, isHedgeAdd_upEnabled: false, isAddUpEnabled: false, isAddUpBothEnabled: false, isPartialAddUpEnabled: false, addUpSteps: '4', addUpPercentage: '50', isDivideMartingaleEnabled: false, isStepMartingaleEnabled: false, divideMartingaleSteps: '2', entryDigits: '', continuityDiffThreshold: '0', isAutoMartingaleEnabled: false, isHunterCountEnabled: false, hunterCount: '3', isRecoveryDigitEnabled: false, overRecoveryBarrier: '4', underRecoveryBarrier: '5', isRecoveryBarrierEnabled: false, recoveryBarrierDirection: 'over', recoveryBarrierValue: '4', isRatioRecoveryEnabled: false, ratioConsecutivesToSwitch: '3', ratioStepRecovery: '3'
+  stake: '0.35', ticks: '1', martingale: '2.1', takeProfit: '15', stopLoss: '30', maxMartingale: '10', maxMartingaleAction: 'reset', virtualHook: '1', lossHook: '1', isVirtualHookEnabled: false, isLossHookEnabled: false, isVirtualShiftsEnabled: false, virtualShifts: '2', tradeOver: true, tradeUnder: true, consecutiveCount: '1', delayTicks: '0', virtualLoss: '0', tickSample: '100', digitsToAnalyze: '1', singleMartingale: false, isHedgeAdd_upEnabled: false, isAddUpEnabled: false, isAddUpBothEnabled: false, isPartialAddUpEnabled: false, addUpSteps: '4', addUpPercentage: '50', isDivideMartingaleEnabled: false, isStepMartingaleEnabled: false, divideMartingaleSteps: '2', entryDigits: '', continuityDiffThreshold: '0', isAutoMartingaleEnabled: false, isHunterCountEnabled: false, hunterCount: '3', isRecoveryDigitEnabled: false, overRecoveryBarrier: '4', underRecoveryBarrier: '5', isRecoveryBarrierEnabled: false, recoveryBarrierDirection: 'over', recoveryBarrierValue: '4', isRatioRecoveryEnabled: false, ratioConsecutivesToSwitch: '3', ratioStepRecovery: '3'
 };
 
 const DEFAULT_SESSION_PROTOCOL: SessionProtocolSettings = {
@@ -555,21 +555,34 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       return update ? { ...t, ...update } : t;
     }));
 
+    const isDex = activeRobotIdRef.current === 'calculation_dex';
+    const parsedMaxM = parseInt(settingsRef.current.maxMartingale || '0', 10);
+    const maxM = Number.isFinite(parsedMaxM) && parsedMaxM > 0 ? parsedMaxM : 0;
+    const dexMaxMtgAction: 'reset' | 'stop' = settingsRef.current.maxMartingaleAction === 'stop' ? 'stop' : 'reset';
+    let hitDexMaxMartingale = false;
+    let dexMaxMartingaleCount = 0;
+
     const updateMartingaleLevel = (next: number) => {
       currentMartingaleLevelRef.current = next;
       setCurrentMartingaleLevel(next);
     };
-    const advanceMartingaleLevel = (maxM: number) => {
+    const advanceMartingaleLevel = (limit: number): boolean => {
       const next = currentMartingaleLevelRef.current + 1;
-      const wrapped = maxM > 0 && next > maxM ? 0 : next;
+      if (isDex && limit > 0 && next >= limit) {
+        hitDexMaxMartingale = true;
+        dexMaxMartingaleCount = next;
+        updateMartingaleLevel(0);
+        return true;
+      }
+      const wrapped = !isDex && limit > 0 && next > limit ? 0 : next;
       updateMartingaleLevel(wrapped);
+      return false;
     };
 
     // Protocol State Machine
     const lastTrade = pendingTrades[0];
     if (lastTrade) {
       const won = anyWon;
-      const maxM = parseInt(settingsRef.current.maxMartingale || '10', 10);
       
       if (settingsRef.current.isLossHookEnabled) {
         // VIRTUAL HOOK LOGIC
@@ -594,7 +607,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             advanceMartingaleLevel(maxM);
           }
         }
-      } else if (activeRobotIdRef.current === 'calculation_dex' && settingsRef.current.isVirtualShiftsEnabled) {
+      } else if (isDex && settingsRef.current.isVirtualShiftsEnabled) {
         // VIRTUAL SHIFTS LOGIC (Calculation Dex)
         if (lastTrade.is_virtual_trade) {
           // Stay in virtual until 1 win; real martingale stays paused and no martingale applies in virtual
@@ -613,17 +626,24 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             isVirtualShiftedRef.current = false;
             setIsVirtualShifted(false);
           } else {
-            advanceMartingaleLevel(maxM);
-            const threshold = Math.max(1, parseInt(settingsRef.current.virtualShifts || '2', 10) || 2);
-            const nextLosses = consecutiveRealLossesRef.current + 1;
-            if (nextLosses >= threshold) {
+            const reachedMax = advanceMartingaleLevel(maxM);
+            if (reachedMax) {
               consecutiveRealLossesRef.current = 0;
               setConsecutiveRealLosses(0);
-              isVirtualShiftedRef.current = true;
-              setIsVirtualShifted(true);
+              isVirtualShiftedRef.current = false;
+              setIsVirtualShifted(false);
             } else {
-              consecutiveRealLossesRef.current = nextLosses;
-              setConsecutiveRealLosses(nextLosses);
+              const threshold = Math.max(1, parseInt(settingsRef.current.virtualShifts || '2', 10) || 2);
+              const nextLosses = consecutiveRealLossesRef.current + 1;
+              if (nextLosses >= threshold) {
+                consecutiveRealLossesRef.current = 0;
+                setConsecutiveRealLosses(0);
+                isVirtualShiftedRef.current = true;
+                setIsVirtualShifted(true);
+              } else {
+                consecutiveRealLossesRef.current = nextLosses;
+                setConsecutiveRealLosses(nextLosses);
+              }
             }
           }
         }
@@ -636,18 +656,25 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
     const hasRealTrade = pendingTrades.some(t => !t.is_virtual_trade);
     if (hasRealTrade && settingsRef.current.isRatioRecoveryEnabled) {
-      const ratioWon = pendingTrades.length === 1 ? anyWon : totalBatchProfit >= 0;
-      const nextRatio = stepRatioRecoveryState(ratioRecoveryStateRef.current, {
-        won: ratioWon,
-        stake: totalBatchStake,
-        profit: totalBatchProfit,
-        consecutivesToSwitch: parseInt(settingsRef.current.ratioConsecutivesToSwitch || '3', 10) || 3,
-        stepRecovery: parseInt(settingsRef.current.ratioStepRecovery || '3', 10) || 3,
-      });
-      ratioRecoveryStateRef.current = nextRatio;
-      setRatioRecoveryState(nextRatio);
-      if (nextRatio.mode === 0 && nextRatio.defaultStageLoss === 0) {
+      if (hitDexMaxMartingale) {
+        const freshRatio = { ...DEFAULT_RATIO_RECOVERY_STATE };
+        ratioRecoveryStateRef.current = freshRatio;
+        setRatioRecoveryState(freshRatio);
         updateMartingaleLevel(0);
+      } else {
+        const ratioWon = pendingTrades.length === 1 ? anyWon : totalBatchProfit >= 0;
+        const nextRatio = stepRatioRecoveryState(ratioRecoveryStateRef.current, {
+          won: ratioWon,
+          stake: totalBatchStake,
+          profit: totalBatchProfit,
+          consecutivesToSwitch: parseInt(settingsRef.current.ratioConsecutivesToSwitch || '3', 10) || 3,
+          stepRecovery: parseInt(settingsRef.current.ratioStepRecovery || '3', 10) || 3,
+        });
+        ratioRecoveryStateRef.current = nextRatio;
+        setRatioRecoveryState(nextRatio);
+        if (nextRatio.mode === 0 && nextRatio.defaultStageLoss === 0) {
+          updateMartingaleLevel(0);
+        }
       }
     }
 
@@ -841,6 +868,43 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         }
         return;
       }
+
+      if (hitDexMaxMartingale) {
+        if (dexMaxMtgAction === 'stop') {
+          activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
+          activeTradeControllersRef.current.clear();
+
+          isMonitoringRef.current = false;
+          isMonitoringDexRef.current = false;
+          setIsMonitoring(false);
+          setIsMonitoringDex(false);
+          setIsHuntingInReal(false);
+          setConsecutiveVirtualLosses(0);
+          pendingTradesRef.current = [];
+          setIsAutoTrading(false);
+          setAuthState(prev => ({
+            ...prev,
+            balance: newBalance,
+            accounts: prev.accounts.map((acc, idx) =>
+              idx === prev.activeAccountIndex ? { ...acc, balance: newBalance } : acc
+            ),
+          }));
+
+          setTerminalMessage({
+            type: 'sl',
+            title: 'MAX MARTINGALE REACHED',
+            description: `Reached ${dexMaxMartingaleCount} consecutive losses (Max Martingale limit). Bot execution has been stopped.`,
+          });
+          return;
+        }
+
+        const baseStakeDisplay = Math.max(0.35, parseFloat(settingsRef.current.stake || '0.35') || 0.35).toFixed(2);
+        toast({
+          title: 'Max Martingale Reset',
+          description: `${dexMaxMartingaleCount} consecutive losses reached. Stake reset to $${baseStakeDisplay} and trading continues.`,
+        });
+      }
+
       setAuthState(prev => ({ ...prev, balance: newBalance }));
     }
 
