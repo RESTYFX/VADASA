@@ -108,7 +108,7 @@ export function CalculationDexControls() {
                 step="1"
                 placeholder="e.g. 10"
                 className="h-10 font-code font-bold border-amber-500/30 bg-background"
-                value={executionSettings.maxMartingale}
+                value={executionSettings.maxMartingale ?? ''}
                 onChange={(e) => {
                   const raw = e.target.value;
                   if (raw === '') {

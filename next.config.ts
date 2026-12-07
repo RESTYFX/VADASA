@@ -12,6 +12,19 @@ export default function createNextConfig(phase: string): NextConfig {
     eslint: {
       ignoreDuringBuilds: true,
     },
+    async headers() {
+      return [
+        {
+          source: '/',
+          headers: [
+            {
+              key: 'Cache-Control',
+              value: 'no-cache, must-revalidate',
+            },
+          ],
+        },
+      ];
+    },
     images: {
       remotePatterns: [
         {
