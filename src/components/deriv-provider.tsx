@@ -74,6 +74,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   // Virtual Shifts State Node (Calculation Dex)
   const [consecutiveRealLosses, setConsecutiveRealLosses] = useState(0);
   const [isVirtualShifted, setIsVirtualShifted] = useState(false);
+  const [dexHunterCount, setDexHunterCount] = useState(0);
 
   // Network Strength & Auto-Recovery State
   const [isReconnecting, setIsReconnecting] = useState(false);
@@ -105,6 +106,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const activeRobotIdRef = useRef(activeRobotId);
   const consecutiveRealLossesRef = useRef(0);
   const isVirtualShiftedRef = useRef(false);
+  const dexHunterCountRef = useRef(0);
   const balanceRef = useRef(authState.balance || 0);
   const lastDigitMatchEpochRef = useRef<string | number | null>(null);
   const lastAiTradeEpochRef = useRef<string | number | null>(null);
@@ -830,6 +832,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         setConsecutiveVirtualLosses(0);
         isHuntingInRealRef.current = false;
         setIsHuntingInReal(false);
+        dexHunterCountRef.current = 0;
+        setDexHunterCount(0);
         ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
         setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
         tradeTimerRef.current = freshTimer;
@@ -903,6 +907,34 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           title: 'Max Martingale Reset',
           description: `${dexMaxMartingaleCount} consecutive losses reached. Stake reset to $${baseStakeDisplay} and trading continues.`,
         });
+      }
+
+      if (isDex && isHunterEnabledRef.current) {
+        const nextHunterCount = dexHunterCountRef.current + 1;
+        dexHunterCountRef.current = nextHunterCount;
+        setDexHunterCount(nextHunterCount);
+
+        if (settingsRef.current.isHunterCountEnabled) {
+          const hunterLimit = Math.max(1, parseInt(settingsRef.current.hunterCount || '3', 10) || 3);
+          if (nextHunterCount >= hunterLimit) {
+            isMonitoringDexRef.current = false;
+            setIsMonitoringDex(false);
+            pendingTradesRef.current = [];
+            setIsAutoTrading(false);
+            setAuthState(prev => ({
+              ...prev,
+              balance: newBalance,
+              accounts: prev.accounts.map((acc, idx) =>
+                idx === prev.activeAccountIndex ? { ...acc, balance: newBalance } : acc
+              ),
+            }));
+            toast({
+              title: 'Hunter Strike Limit Reached',
+              description: `Executed ${nextHunterCount} Hunter strike${nextHunterCount === 1 ? '' : 's'}. Calculation Dex auto-trade stopped.`,
+            });
+            return;
+          }
+        }
       }
 
       setAuthState(prev => ({ ...prev, balance: newBalance }));
@@ -1533,27 +1565,39 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     if (!isConnected || !historicalAnalysis || historicalAnalysis.discoveredPatterns.length === 0 || isAutoTrading || pendingTradesRef.current.length > 0) return;
-    const bestPattern = historicalAnalysis.discoveredPatterns[0];
-    const len = bestPattern.sequence.length;
-    if (currentTicks.length < len) return;
 
     const latestTick = currentTicks[0];
+    if (!latestTick) return;
     const tickKey = latestTick.id || latestTick.epoch;
     if (lastDexEpochRef.current === tickKey) return;
 
-    const samples = currentTicks.slice(0, len).reverse();
     const mode = strategyParams.dexAnalysisMode;
     const parsedBarrier = parseInt(strategyParams.dexBarrier ?? '4', 10);
     const barrier = Number.isNaN(parsedBarrier) ? 4 : Math.max(0, Math.min(8, parsedBarrier));
-    
-    const currentSeq = samples.map(t => {
-      const d = getDigit(t.quote, selectedSymbol);
-      if (mode === 'even_odd') return d % 2 === 0 ? 'E' : 'O';
-      return d > barrier ? 'H' : 'L';
-    }).join('');
 
-    if (currentSeq === bestPattern.sequence) {
-      const outcome = bestPattern.bestOutcome;
+    const candidatePatterns = isHunterEnabled
+      ? historicalAnalysis.discoveredPatterns.slice(0, 10)
+      : [historicalAnalysis.discoveredPatterns[0]];
+
+    let matchedPattern: DiscoveredPattern | null = null;
+    for (const candidate of candidatePatterns) {
+      const len = candidate.sequence.length;
+      if (len <= 0 || currentTicks.length < len) continue;
+      const samples = currentTicks.slice(0, len).reverse();
+      const currentSeq = samples.map(t => {
+        const d = getDigit(t.quote, selectedSymbol);
+        if (mode === 'even_odd') return d % 2 === 0 ? 'E' : 'O';
+        return d > barrier ? 'H' : 'L';
+      }).join('');
+
+      if (currentSeq === candidate.sequence) {
+        matchedPattern = candidate;
+        break;
+      }
+    }
+
+    if (matchedPattern) {
+      const outcome = matchedPattern.bestOutcome;
       let type = 'even';
       let tradeBarrier: number | undefined;
 
@@ -1577,7 +1621,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         setIsAutoTrading(false);
       });
     }
-  }, [currentTicks, isConnected, isMonitoringDex, historicalAnalysis, isAutoTrading, strategyParams.dexAnalysisMode, strategyParams.dexBarrier, selectedSymbol, placeTrade]);
+  }, [currentTicks, isConnected, isMonitoringDex, isHunterEnabled, historicalAnalysis, isAutoTrading, strategyParams.dexAnalysisMode, strategyParams.dexBarrier, selectedSymbol, placeTrade]);
 
   const login = async (pat: string, mode: 'pat' | 'api', remember: boolean = false) => {
     setIsAuthorizing(true);
@@ -2621,6 +2665,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       clearHistory: () => {
         setHistory([]);
         historyRef.current = [];
+        dexHunterCountRef.current = 0;
+        setDexHunterCount(0);
         ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
         setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
         const isTradingRunning = isMonitoringRef.current || isMonitoringDexRef.current;
@@ -2669,7 +2715,13 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
                 ? `REAL ACCOUNT · ${consecutiveRealLosses}/${Math.max(1, parseInt(executionSettings.virtualShifts || '2', 10) || 2)} LOSSES TO SHIFT · LVL ${currentMartingaleLevel}`
                 : executionSettings.isAutoMartingaleEnabled && currentMartingaleLevel > 0
                   ? `AUTO MTG LVL ${currentMartingaleLevel} · RECOVER $${calcAutoMartingaleLoss(history, currentMartingaleLevel).toFixed(2)}`
-                  : (currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'BASE STRIKE ACTIVE'),
+                  : (currentMartingaleLevel > 0
+                      ? `RECOVERY LEVEL ${currentMartingaleLevel}`
+                      : (activeRobotId === 'calculation_dex' && isHunterEnabled
+                          ? (executionSettings.isHunterCountEnabled
+                              ? `HUNTER TOP 10 ACTIVE (${dexHunterCount}/${Math.max(1, parseInt(executionSettings.hunterCount || '3', 10) || 3)})`
+                              : 'HUNTER TOP 10 ACTIVE')
+                          : 'BASE STRIKE ACTIVE')),
       },
       isConnected,
       isReconnecting,
@@ -2689,9 +2741,12 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           setConsecutiveRealLosses(0);
           isVirtualShiftedRef.current = false;
           setIsVirtualShifted(false);
+          dexHunterCountRef.current = 0;
+          setDexHunterCount(0);
         }
         setIsMonitoringDex(val);
       },
+      dexHunterCount,
       highestPeakValue: 0,
       resetDexPeak: () => setHistoricalAnalysis(null),
       fetchHistoricalData,

@@ -265,6 +265,7 @@ export interface DerivContextType {
   isAnalyzingDex: boolean;
   isMonitoringDex: boolean;
   setIsMonitoringDex: (val: boolean) => void;
+  dexHunterCount: number;
   highestPeakValue: number;
   resetDexPeak: () => void;
   addUpStep: number;

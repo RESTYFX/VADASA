@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Calculator, Play, Loader2, Binary, Layers, Target, Microscope, Hash, TrendingUp, Square, Zap, History, ShieldAlert, Ghost, ArrowLeftRight, Percent } from 'lucide-react';
+import { Calculator, Play, Loader2, Binary, Layers, Target as HunterIcon, Microscope, Hash, TrendingUp, Square, Zap, History, ShieldAlert, Ghost, ArrowLeftRight, Percent, Crosshair } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { RatioRecoveryControl } from '@/components/dashboard/ratio-recovery-control';
 import { calcAutoMartingaleLoss, calcRecoveryStake, getAutoMartingaleNextStake, getContractYieldKey } from '@/lib/ratio-recovery';
@@ -21,7 +21,8 @@ export function CalculationDexControls() {
     selectedSymbol, isMonitoringDex, setIsMonitoringDex,
     historicalAnalysis, executionSettings, setExecutionSettings,
     protocolStatus, history, currentMartingaleLevel,
-    contractYields, getContractYield
+    contractYields, getContractYield,
+    isHunterEnabled, setIsHunterEnabled, dexHunterCount
   } = useDeriv();
 
   const handleRunDiscovery = () => {
@@ -69,8 +70,15 @@ export function CalculationDexControls() {
             <Calculator className="w-4 h-4 text-primary" />
             Neural Discovery Engine
           </CardTitle>
-          <div className="px-3 py-1 bg-white/5 rounded-full border border-white/10 shadow-sm">
-             <span className="text-[10px] font-black uppercase text-primary tracking-widest">{selectedSymbol.replace('R_', 'VOL ')}</span>
+          <div className="flex items-center gap-2">
+             <div className="flex items-center gap-1.5 px-2.5 py-1 bg-white/5 rounded-full border border-white/10 shadow-sm">
+                <HunterIcon className={cn("w-3 h-3", isHunterEnabled ? "text-primary" : "text-muted-foreground")} />
+                <span className="text-[9px] font-bold uppercase text-foreground/80">Hunter</span>
+                <Switch checked={isHunterEnabled} onCheckedChange={setIsHunterEnabled} disabled={isMonitoringDex} className="h-4 w-8" />
+             </div>
+             <div className="px-3 py-1 bg-white/5 rounded-full border border-white/10 shadow-sm">
+                <span className="text-[10px] font-black uppercase text-primary tracking-widest">{selectedSymbol.replace('R_', 'VOL ')}</span>
+             </div>
           </div>
         </div>
       </CardHeader>
@@ -232,6 +240,83 @@ export function CalculationDexControls() {
         </div>
 
         <RatioRecoveryControl disabled={isMonitoringDex} contractMode="dex" />
+
+        {/* Step 2.5: Hunter Protocol */}
+        <div className="space-y-4 border-t border-white/5 pt-4">
+           <div className="flex items-center justify-between gap-2">
+             <Label className="text-[10px] font-black uppercase text-primary flex items-center gap-1.5 tracking-wider">
+               <HunterIcon className="w-3.5 h-3.5" /> Hunter Protocol
+             </Label>
+             {isHunterEnabled && executionSettings.isHunterCountEnabled && isMonitoringDex && (
+               <span className="text-[9px] font-code font-black px-2 py-0.5 rounded bg-primary/15 border border-primary/30 text-primary tabular-nums">
+                 STRIKES: {dexHunterCount}/{Math.max(1, parseInt(executionSettings.hunterCount || '3', 10) || 3)}
+               </span>
+             )}
+           </div>
+           <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-bold uppercase text-foreground">Enable Hunter Overdrive</span>
+                  <p className="text-[8px] text-muted-foreground uppercase italic leading-none mt-1">
+                    Hunts across all Top 10 discovered targets simultaneously instead of waiting only for #1
+                  </p>
+                </div>
+                <Switch
+                  checked={isHunterEnabled}
+                  onCheckedChange={setIsHunterEnabled}
+                  disabled={isMonitoringDex}
+                />
+              </div>
+
+              {isHunterEnabled && (
+                <div className="space-y-3 pt-3 border-t border-white/5 animate-in slide-in-from-top-2 duration-300">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex flex-col">
+                      <span className="text-[10px] font-bold uppercase text-foreground flex items-center gap-1.5">
+                        <Crosshair className="w-3 h-3 text-accent" /> Hunter Count Protocol
+                      </span>
+                      <p className="text-[8px] text-muted-foreground uppercase italic leading-none mt-1">
+                        Stops Hunter auto-trade automatically after reaching strike limit
+                      </p>
+                    </div>
+                    <Switch
+                      checked={executionSettings.isHunterCountEnabled || false}
+                      onCheckedChange={(val) => setExecutionSettings({ isHunterCountEnabled: val })}
+                      disabled={isMonitoringDex}
+                    />
+                  </div>
+
+                  {executionSettings.isHunterCountEnabled && (
+                    <div className="space-y-1.5">
+                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">
+                        Strike Limit
+                      </Label>
+                      <Input
+                        type="number"
+                        min="1"
+                        step="1"
+                        className="h-11 font-code font-black text-lg bg-background border-primary/20"
+                        value={executionSettings.hunterCount ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === '') {
+                            setExecutionSettings({ hunterCount: '' });
+                            return;
+                          }
+                          const num = parseInt(raw, 10);
+                          if (!Number.isNaN(num)) {
+                            setExecutionSettings({ hunterCount: String(Math.max(1, num)) });
+                          }
+                        }}
+                        disabled={isMonitoringDex}
+                        placeholder="e.g. 3"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+           </div>
+        </div>
 
         {/* Step 3: Virtual Hook Protocol */}
         <div className="space-y-4 border-t border-white/5 pt-4">
@@ -414,7 +499,7 @@ export function CalculationDexControls() {
              return (
                <div className="space-y-4">
                   <Label className="text-[10px] font-black uppercase text-accent flex items-center gap-1.5 tracking-wider">
-                    <Target className="w-3.5 h-3.5" /> Neural Analysis Barrier
+                    <HunterIcon className="w-3.5 h-3.5" /> Neural Analysis Barrier
                   </Label>
                   <div className="space-y-1.5">
                      <Label className="text-[9px] font-bold uppercase text-muted-foreground">Target Digit Barrier</Label>
@@ -486,7 +571,16 @@ export function CalculationDexControls() {
             </div>
             <div className="flex items-center gap-2 px-3 py-1 bg-white/5 rounded-full border border-white/10">
                <span className="text-[9px] font-black text-muted-foreground uppercase">HUNTING:</span>
-               <span className="text-xs font-code font-black text-primary tracking-[0.2em]">"{historicalAnalysis?.discoveredPatterns[0]?.sequence}"</span>
+               {isHunterEnabled ? (
+                 <span className="text-xs font-code font-black text-primary tracking-wider uppercase">
+                   TOP {Math.min(10, historicalAnalysis?.discoveredPatterns?.length || 0)} TARGETS
+                   {executionSettings.isHunterCountEnabled
+                     ? ` · ${dexHunterCount}/${Math.max(1, parseInt(executionSettings.hunterCount || '3', 10) || 3)} STRIKES`
+                     : ''}
+                 </span>
+               ) : (
+                 <span className="text-xs font-code font-black text-primary tracking-[0.2em]">"{historicalAnalysis?.discoveredPatterns[0]?.sequence}"</span>
+               )}
             </div>
           </div>
         )}
