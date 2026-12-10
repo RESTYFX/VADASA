@@ -20,7 +20,7 @@ export function OverUnderWizardControls() {
     executionSettings, setExecutionSettings, 
     isHunterEnabled, setIsHunterEnabled, isMonitoring, setIsMonitoring,
     currentMartingaleLevel, dynamicOverPayouts, dynamicUnderPayouts,
-    protocolStatus, fetchProposal
+    protocolStatus, fetchProposal, getContractYield
   } = useDeriv();
   
   const stakeValue = parseFloat(executionSettings.stake || '1');
@@ -57,7 +57,8 @@ export function OverUnderWizardControls() {
     let totalProfit = 0;
     barriers.forEach(b => {
       const payout = payouts[b];
-      totalProfit += payout ? (payout - stakeValue) : calculateSimulationProfit(stakeValue, type, undefined, b);
+      const syncedRatio = getContractYield(type, b);
+      totalProfit += payout ? (payout - stakeValue) : calculateSimulationProfit(stakeValue, type, undefined, b, syncedRatio);
     });
     
     const avgProfit = totalProfit / barriers.length;

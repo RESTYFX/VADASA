@@ -33,7 +33,37 @@ export type TradeHistoryItem = {
   is_simulated?: boolean;
   is_virtual_trade?: boolean;
   contract_id?: string | number;
+  derivSynced?: boolean;
+  derivProfit?: number;
+  payoutRatioUsed?: number;
 };
+
+export type PayoutChecklistSource =
+  | 'deriv_settlement'
+  | 'deriv_contract'
+  | 'deriv_balance'
+  | 'deriv_proposal'
+  | 'manual';
+
+export interface PayoutChecklistEntry {
+  key: string;
+  symbol: string;
+  contractType: string;
+  barrier?: number;
+  label: string;
+  lastStake: number;
+  lastSettlementProfit: number;
+  lastSettlementPayout: number;
+  payoutRatio: number;
+  payoutPercent: number;
+  source: PayoutChecklistSource;
+  verified: boolean;
+  verifiedTradesCount: number;
+  lastContractId?: string | number;
+  lastAppProfit?: number;
+  settlementSynced?: boolean;
+  updatedAt: number;
+}
 
 export type DerivAccount = {
   account_id: string;
@@ -225,6 +255,7 @@ export interface DerivContextType {
   isBotEnabled: boolean;
   setIsBotEnabled: (enabled: boolean) => void;
   isHunterEnabled: boolean;
+  isHunterActive: boolean;
   setIsHunterEnabled: (enabled: boolean) => void;
   isMonitoring: boolean;
   setIsMonitoring: (enabled: boolean) => void;
@@ -280,4 +311,9 @@ export interface DerivContextType {
   totalPnlState: TotalPnlState;
   setTotalPnlEnabled: (enabled: boolean) => void;
   resetTotalPnl: () => void;
+  payoutChecklist: Record<string, PayoutChecklistEntry>;
+  setManualPayoutPercent: (key: string, percent: number) => void;
+  resetPayoutChecklistEntry: (key: string) => void;
+  clearPayoutChecklist: () => void;
+  syncDerivSettlements: () => void;
 }

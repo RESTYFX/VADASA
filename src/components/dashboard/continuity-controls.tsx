@@ -18,7 +18,7 @@ export function ContinuityControls() {
     executionSettings, setExecutionSettings, 
     isMonitoring, setIsMonitoring,
     currentMartingaleLevel, authState,
-    isHunterEnabled, setIsHunterEnabled,
+    isHunterEnabled, isHunterActive, setIsHunterEnabled,
     protocolStatus
   } = useDeriv();
   
@@ -148,7 +148,9 @@ export function ContinuityControls() {
           <div className="p-4 rounded-xl border-2 border-dashed border-primary/20 bg-background flex flex-col items-center justify-center gap-3 animate-in fade-in slide-in-from-bottom-2">
             <div className="flex items-center gap-2 text-[10px] font-bold text-primary uppercase tracking-[0.2em] animate-pulse">
                <Loader2 className="w-3 h-3 animate-spin" />
-               {isHunterEnabled ? 'Executing Continuous Overdrive' : 'Monitoring Sequential Flow'}
+               {isHunterEnabled
+                 ? (isHunterActive ? 'Hunter Active · Loss Recovery' : 'Hunter Armed · Waiting Signal')
+                 : 'Monitoring Sequential Flow'}
             </div>
             <span className="text-[8px] font-bold text-muted-foreground uppercase tracking-widest text-center border-t border-dashed border-white/10 pt-2 w-full max-w-[180px]">
               {currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'Monitoring Protocol Stability...'}

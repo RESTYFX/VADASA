@@ -19,7 +19,7 @@ export function OverUnderMagicControls() {
     placeTrade, strategyParams, setStrategyParams, 
     executionSettings, setExecutionSettings, 
     isBotEnabled, setIsBotEnabled,
-    isHunterEnabled, setIsHunterEnabled, isMonitoring, setIsMonitoring,
+    isHunterEnabled, isHunterActive, setIsHunterEnabled, isMonitoring, setIsMonitoring,
     currentMartingaleLevel, protocolStatus, fetchProposal, getContractYield
   } = useDeriv();
   
@@ -75,10 +75,20 @@ export function OverUnderMagicControls() {
                 <span className="text-[9px] font-bold uppercase text-foreground/80">Bot</span>
                 <Switch checked={isBotEnabled} onCheckedChange={setIsBotEnabled} className="h-4 w-8" />
              </div>
-             <div className="flex items-center gap-1.5 px-2 py-1 bg-white/5 rounded-full border border-white/10 shadow-sm">
-                <HunterIcon className={cn("w-3 h-3", isHunterEnabled ? 'text-primary' : 'text-muted-foreground')} />
-                <span className="text-[9px] font-bold uppercase text-foreground/80">Hunter</span>
-                <Switch checked={isHunterEnabled} onCheckedChange={setIsHunterEnabled} className="h-4 w-8" />
+             <div
+               className={cn(
+                 "flex items-center gap-1.5 px-2 py-1 rounded-full border shadow-sm",
+                 isHunterEnabled && isHunterActive
+                   ? "bg-amber-500/15 border-amber-500/40"
+                   : "bg-white/5 border-white/10"
+               )}
+               title="Waits for signal; activates only on loss and pauses immediately on win"
+             >
+                <HunterIcon className={cn("w-3 h-3", isHunterActive ? 'text-amber-400 animate-pulse' : isHunterEnabled ? 'text-primary' : 'text-muted-foreground')} />
+                <span className="text-[9px] font-bold uppercase text-foreground/80">
+                  {isHunterEnabled && isHunterActive ? 'Hunter Live' : 'Hunter'}
+                </span>
+                <Switch checked={isHunterEnabled} onCheckedChange={setIsHunterEnabled} disabled={isMonitoring} className="h-4 w-8" />
              </div>
           </div>
         </div>

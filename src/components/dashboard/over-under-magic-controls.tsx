@@ -17,7 +17,7 @@ export function OverUnderMagicControls() {
     executionSettings, setExecutionSettings, 
     isHunterEnabled, setIsHunterEnabled, isMonitoring, setIsMonitoring,
     currentMartingaleLevel, dynamicOverPayout, dynamicUnderPayout,
-    protocolStatus
+    protocolStatus, getContractYield
   } = useDeriv();
   
   const handleTrade = (type: string) => {
@@ -27,13 +27,15 @@ export function OverUnderMagicControls() {
     placeTrade({ type, barrier });
   };
 
-  const overStake = parseFloat(executionSettings.stake || '1');
-  const overProfit = dynamicOverPayout ? (dynamicOverPayout - overStake) : (overStake * 1.15);
-  const overPercent = ((overProfit / overStake) * 100).toFixed(0);
+  const overStake = Math.max(0.35, parseFloat(executionSettings.stake || '1') || 1);
+  const overBarrierNum = parseInt(strategyParams.overBarrier || '4', 10);
+  const overProfit = dynamicOverPayout ? (dynamicOverPayout - overStake) : (overStake * getContractYield('OVER', overBarrierNum));
+  const overPercent = ((overProfit / overStake) * 100).toFixed(1);
 
-  const underStake = parseFloat(executionSettings.stake || '1');
-  const underProfit = dynamicUnderPayout ? (dynamicUnderPayout - underStake) : (underStake * 1.15);
-  const underPercent = ((underProfit / underStake) * 100).toFixed(0);
+  const underStake = Math.max(0.35, parseFloat(executionSettings.stake || '1') || 1);
+  const underBarrierNum = parseInt(strategyParams.underBarrier || '5', 10);
+  const underProfit = dynamicUnderPayout ? (dynamicUnderPayout - underStake) : (underStake * getContractYield('UNDER', underBarrierNum));
+  const underPercent = ((underProfit / underStake) * 100).toFixed(1);
 
   return (
     <Card className="shadow-md h-full border-primary/20 bg-card overflow-hidden">

@@ -12,7 +12,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { format } from 'date-fns';
 
 export function AnalysisResults() {
-  const { historicalAnalysis, isMonitoringDex, isHunterEnabled } = useDeriv();
+  const { historicalAnalysis, isMonitoringDex, isHunterEnabled, isHunterActive } = useDeriv();
   const [isMinimized, setIsMinimized] = useState(false);
 
   if (!historicalAnalysis) {
@@ -101,12 +101,12 @@ export function AnalysisResults() {
             <div className="p-3 bg-primary/10 border-b border-primary/20 animate-pulse">
                <div className="flex items-center justify-between mb-1.5">
                   <span className="text-[9px] font-black text-primary uppercase flex items-center gap-1 tracking-widest">
-                    <Target className="w-3 h-3" /> {isHunterEnabled ? `Hunter Active · Top ${top10Patterns.length}` : 'Hunt Active'}
+                    <Target className="w-3 h-3" /> {isHunterEnabled ? (isHunterActive ? 'Hunter Active · Loss Recovery' : 'Hunter Armed · Waiting Signal') : 'Hunt Active'}
                   </span>
                </div>
                <div className="flex items-center justify-between p-2 bg-background/50 rounded-lg border border-primary/30">
                   <div className="flex flex-col">
-                    <span className="text-[7px] font-black text-muted-foreground uppercase">{isHunterEnabled ? 'Primary Sequence' : 'Sequence'}</span>
+                    <span className="text-[7px] font-black text-muted-foreground uppercase">Sequence</span>
                     <span className="text-xs font-code font-black text-foreground tracking-[0.2em]">{bestPattern.sequence}</span>
                   </div>
                   <div className="flex flex-col items-end">
@@ -139,7 +139,7 @@ export function AnalysisResults() {
                   top10Patterns.map((p, idx) => (
                     <TableRow key={idx} className={cn(
                       "border-white/5 hover:bg-white/5 transition-colors group",
-                      isMonitoringDex && (isHunterEnabled || idx === 0) && "bg-primary/5 border-primary/20"
+                      isMonitoringDex && ((isHunterEnabled && isHunterActive) || idx === 0) && "bg-primary/5 border-primary/20"
                     )}>
                       <TableCell className="px-3 py-2.5">
                         <div className="flex flex-col gap-1">

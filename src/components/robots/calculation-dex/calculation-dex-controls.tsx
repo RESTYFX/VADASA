@@ -21,8 +21,8 @@ export function CalculationDexControls() {
     selectedSymbol, isMonitoringDex, setIsMonitoringDex,
     historicalAnalysis, executionSettings, setExecutionSettings,
     protocolStatus, history, currentMartingaleLevel,
-    contractYields, getContractYield,
-    isHunterEnabled, setIsHunterEnabled, dexHunterCount
+    contractYields, payoutChecklist, getContractYield,
+    isHunterEnabled, isHunterActive, setIsHunterEnabled, dexHunterCount
   } = useDeriv();
 
   const handleRunDiscovery = () => {
@@ -71,11 +71,21 @@ export function CalculationDexControls() {
             Neural Discovery Engine
           </CardTitle>
           <div className="flex items-center gap-2">
-             <div className="flex items-center gap-1.5 px-2.5 py-1 bg-white/5 rounded-full border border-white/10 shadow-sm">
-                <HunterIcon className={cn("w-3 h-3", isHunterEnabled ? "text-primary" : "text-muted-foreground")} />
-                <span className="text-[9px] font-bold uppercase text-foreground/80">Hunter</span>
+              <div
+                className={cn(
+                  "flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-sm",
+                  isHunterEnabled && isHunterActive
+                    ? "bg-amber-500/15 border-amber-500/40"
+                    : "bg-white/5 border-white/10"
+                )}
+                title="Waits for signal; activates only on loss and pauses immediately on win"
+              >
+                <HunterIcon className={cn("w-3 h-3", isHunterActive ? "text-amber-400 animate-pulse" : isHunterEnabled ? "text-primary" : "text-muted-foreground")} />
+                <span className="text-[9px] font-bold uppercase text-foreground/80">
+                  {isHunterEnabled && isHunterActive ? 'Hunter Live' : 'Hunter'}
+                </span>
                 <Switch checked={isHunterEnabled} onCheckedChange={setIsHunterEnabled} disabled={isMonitoringDex} className="h-4 w-8" />
-             </div>
+              </div>
              <div className="px-3 py-1 bg-white/5 rounded-full border border-white/10 shadow-sm">
                 <span className="text-[10px] font-black uppercase text-primary tracking-widest">{selectedSymbol.replace('R_', 'VOL ')}</span>
              </div>
@@ -175,16 +185,27 @@ export function CalculationDexControls() {
              <div className="flex items-center gap-2 flex-wrap justify-end">
                {dexContracts.map((item) => {
                  const key = `${selectedSymbol}_${getContractYieldKey(item.type, item.barrier)}`;
-                 const isLive = contractYields[key] !== undefined;
+                 const checklistEntry = payoutChecklist[key];
+                 const isVerified = Boolean(checklistEntry?.verified);
+                 const isLive = isVerified || contractYields[key] !== undefined;
                  const ratio = getContractYield(item.type, item.barrier);
                  return (
                    <span
                      key={item.label}
-                     className="text-[9px] font-code font-bold px-2 py-0.5 rounded bg-white/5 border border-white/10 text-green-400 flex items-center gap-1"
-                     title={isLive ? 'Live Deriv contract payout' : 'Standard contract payout'}
+                     className={cn(
+                       "text-[9px] font-code font-bold px-2 py-0.5 rounded bg-white/5 border flex items-center gap-1",
+                       isVerified ? "border-green-500/35 text-green-400" : "border-white/10 text-green-400"
+                     )}
+                     title={
+                       isVerified && checklistEntry
+                         ? `Verified Deriv settlement: $${checklistEntry.lastStake.toFixed(2)} → +$${checklistEntry.lastSettlementProfit.toFixed(2)}`
+                         : isLive
+                           ? 'Live Deriv contract quote'
+                           : 'Calibrated standard contract payout'
+                     }
                    >
                      <Percent className="w-2.5 h-2.5" />
-                     {item.label}: {(ratio * 100).toFixed(1)}%
+                     {item.label}: {(ratio * 100).toFixed(2)}%
                    </span>
                  );
                })}
@@ -243,22 +264,34 @@ export function CalculationDexControls() {
 
         {/* Step 2.5: Hunter Protocol */}
         <div className="space-y-4 border-t border-white/5 pt-4">
-           <div className="flex items-center justify-between gap-2">
+           <div className="flex items-center justify-between gap-2 flex-wrap">
              <Label className="text-[10px] font-black uppercase text-primary flex items-center gap-1.5 tracking-wider">
                <HunterIcon className="w-3.5 h-3.5" /> Hunter Protocol
              </Label>
-             {isHunterEnabled && executionSettings.isHunterCountEnabled && isMonitoringDex && (
-               <span className="text-[9px] font-code font-black px-2 py-0.5 rounded bg-primary/15 border border-primary/30 text-primary tabular-nums">
-                 STRIKES: {dexHunterCount}/{Math.max(1, parseInt(executionSettings.hunterCount || '3', 10) || 3)}
-               </span>
+             {isHunterEnabled && isMonitoringDex && (
+               <div className="flex items-center gap-1.5">
+                 <span className={cn(
+                   "text-[9px] font-code font-black px-2 py-0.5 rounded border tabular-nums",
+                   isHunterActive
+                     ? "bg-amber-500/15 border-amber-500/40 text-amber-400"
+                     : "bg-primary/15 border-primary/30 text-primary"
+                 )}>
+                   {isHunterActive ? 'ACTIVE ON LOSS' : 'ARMED · SIGNAL WAIT'}
+                 </span>
+                 {executionSettings.isHunterCountEnabled && (
+                   <span className="text-[9px] font-code font-black px-2 py-0.5 rounded bg-primary/15 border border-primary/30 text-primary tabular-nums">
+                     STRIKES: {dexHunterCount}/{Math.max(1, parseInt(executionSettings.hunterCount || '3', 10) || 3)}
+                   </span>
+                 )}
+               </div>
              )}
            </div>
            <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex flex-col">
-                  <span className="text-[10px] font-bold uppercase text-foreground">Enable Hunter Overdrive</span>
+                  <span className="text-[10px] font-bold uppercase text-foreground">Enable Hunter Recovery</span>
                   <p className="text-[8px] text-muted-foreground uppercase italic leading-none mt-1">
-                    Hunts across all Top 10 discovered targets simultaneously instead of waiting only for #1
+                    Waits for a signal first. Kickstarts continuous tick trading only on a loss and pauses immediately on a win
                   </p>
                 </div>
                 <Switch
@@ -571,15 +604,18 @@ export function CalculationDexControls() {
             </div>
             <div className="flex items-center gap-2 px-3 py-1 bg-white/5 rounded-full border border-white/10">
                <span className="text-[9px] font-black text-muted-foreground uppercase">HUNTING:</span>
-               {isHunterEnabled ? (
-                 <span className="text-xs font-code font-black text-primary tracking-wider uppercase">
-                   TOP {Math.min(10, historicalAnalysis?.discoveredPatterns?.length || 0)} TARGETS
+               {isHunterEnabled && isHunterActive ? (
+                 <span className="text-xs font-code font-black text-amber-400 tracking-wider uppercase">
+                   CONTINUOUS LOSS RECOVERY
                    {executionSettings.isHunterCountEnabled
                      ? ` · ${dexHunterCount}/${Math.max(1, parseInt(executionSettings.hunterCount || '3', 10) || 3)} STRIKES`
                      : ''}
                  </span>
                ) : (
-                 <span className="text-xs font-code font-black text-primary tracking-[0.2em]">"{historicalAnalysis?.discoveredPatterns[0]?.sequence}"</span>
+                 <span className="text-xs font-code font-black text-primary tracking-[0.2em]">
+                   "{historicalAnalysis?.discoveredPatterns[0]?.sequence}"
+                   {isHunterEnabled ? ' (HUNTER ARMED)' : ''}
+                 </span>
                )}
             </div>
           </div>

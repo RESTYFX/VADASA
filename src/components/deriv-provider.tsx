@@ -2,8 +2,8 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import type { MarketSymbol, Tick, AuthState, TradeHistoryItem, StrategyType, StrategyParams, ExecutionSettings, BalanceOverride, RobotId, DerivContextType, SessionProtocolSettings, TotalPnlState, HistoricalAnalysisResult, SavedToken, DiscoveredPattern } from '@/lib/deriv-types';
-import { getDigit, getMarketPrecision, settleSimulatedTrade, calculateSimulationProfit, TARGET_NET_YIELDS } from '@/lib/simulation-engine';
+import type { MarketSymbol, Tick, AuthState, TradeHistoryItem, StrategyType, StrategyParams, ExecutionSettings, BalanceOverride, RobotId, DerivContextType, SessionProtocolSettings, TotalPnlState, HistoricalAnalysisResult, SavedToken, DiscoveredPattern, PayoutChecklistEntry, PayoutChecklistSource } from '@/lib/deriv-types';
+import { getDigit, getMarketPrecision, settleSimulatedTrade, calculateSimulationProfit, TARGET_NET_YIELDS, calcPayoutRatioFromSettlement, formatContractLabel } from '@/lib/simulation-engine';
 import { DEFAULT_RATIO_RECOVERY_STATE, type RatioRecoveryState, calcAutoMartingaleLoss, getAutoMartingaleNextStake, getContractYieldKey, getRatioRecoveryNextStake, stepRatioRecoveryState } from '@/lib/ratio-recovery';
 import { analyzeMagicBox } from '@/lib/magic-box-engine';
 import { toast } from "@/hooks/use-toast";
@@ -61,6 +61,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const [isAutoTrading, setIsAutoTrading] = useState(false);
   const [isBotEnabled, setIsBotEnabled] = useState(false);
   const [isHunterEnabled, setIsHunterEnabled] = useState(false);
+  const [isHunterActive, setIsHunterActive] = useState(false);
   const [terminalMessage, setTerminalMessage] = useState<any>(null);
 
   const [historicalAnalysis, setHistoricalAnalysis] = useState<HistoricalAnalysisResult | null>(null);
@@ -89,6 +90,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   });
   const [ratioRecoveryState, setRatioRecoveryState] = useState<RatioRecoveryState>(DEFAULT_RATIO_RECOVERY_STATE);
   const [totalPnlState, setTotalPnlState] = useState<TotalPnlState>(DEFAULT_TOTAL_PNL_STATE);
+  const [payoutChecklist, setPayoutChecklist] = useState<Record<string, PayoutChecklistEntry>>({});
   const [contractYields, setContractYields] = useState<Record<string, number>>({});
   const [dynamicPayout, setDynamicPayout] = useState<number | null>(null);
   const [dynamicOverPayout, setDynamicOverPayout] = useState<number | null>(null);
@@ -107,6 +109,10 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const consecutiveRealLossesRef = useRef(0);
   const isVirtualShiftedRef = useRef(false);
   const dexHunterCountRef = useRef(0);
+  const isHunterActiveRef = useRef(false);
+  const isLastTradeHunterRef = useRef(false);
+  const lastHunterTradeRef = useRef<{ type: string; barrier?: number } | null>(null);
+  const lastHunterMatchTargetsRef = useRef<number[]>([]);
   const balanceRef = useRef(authState.balance || 0);
   const lastDigitMatchEpochRef = useRef<string | number | null>(null);
   const lastAiTradeEpochRef = useRef<string | number | null>(null);
@@ -147,7 +153,13 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const sessionProtocolRef = useRef<SessionProtocolSettings>(sessionProtocol);
   const isSessionResettingRef = useRef<boolean>(false);
   const contractYieldsRef = useRef<Record<string, number>>(contractYields);
+  const payoutChecklistRef = useRef<Record<string, PayoutChecklistEntry>>(payoutChecklist);
   const proposalSentAtRef = useRef<Record<string, number>>({});
+  const derivSettlementCacheRef = useRef<Record<string, { won: boolean; profit: number; stake: number; payout?: number; exitTick?: number; settledAt: number }>>({});
+  const pendingContractMetaRef = useRef<Record<string, { tradeId: string; symbol: string; type: string; contractType: string; barrier?: number; stake: number; preTradeBalance: number; placedAt: number }>>({});
+  const pendingSettlementTickRef = useRef<Tick | null>(null);
+  const pendingSettlementTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const lastWsBalanceAtRef = useRef<number>(0);
 
   const RECOVERY_SNAPSHOT_KEY = 'deriv_recovery_snapshot';
   const TRADE_HISTORY_STORAGE_KEY = 'deriv_trade_history';
@@ -155,6 +167,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const TRADE_TIMER_STORAGE_KEY = 'deriv_trade_timer';
   const RATIO_RECOVERY_STATE_KEY = 'deriv_ratio_recovery_state';
   const TOTAL_PNL_STORAGE_KEY = 'deriv_total_pnl_state';
+  const PAYOUT_CHECKLIST_STORAGE_KEY = 'deriv_payout_checklist';
 
   const buildLiveTradingSnapshot = useCallback(() => {
     const currentAuth = authStateRef.current;
@@ -253,6 +266,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       isIntentionalCloseRef.current = true;
       if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
       if (connectTimeoutRef.current) clearTimeout(connectTimeoutRef.current);
+      if (pendingSettlementTimerRef.current) clearTimeout(pendingSettlementTimerRef.current);
       if (ws.current) {
         ws.current.onclose = null;
         ws.current.onerror = null;
@@ -405,6 +419,13 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     isHunterEnabledRef.current = isHunterEnabled;
+    if (!isHunterEnabled) {
+      isHunterActiveRef.current = false;
+      setIsHunterActive(false);
+      isLastTradeHunterRef.current = false;
+      dexHunterCountRef.current = 0;
+      setDexHunterCount(0);
+    }
   }, [isHunterEnabled]);
 
   useEffect(() => {
@@ -431,29 +452,251 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     ratioRecoveryStateRef.current = ratioRecoveryState;
   }, [ratioRecoveryState]);
 
+  const syncDynamicPayoutIndicators = useCallback((symbol: string, contractType: string, barrier: number | undefined, yieldRatio: number) => {
+    const cleanType = String(contractType || '').toUpperCase().replace(/^DIGIT/, '');
+    const normalizedContract = cleanType.startsWith('DIGIT') ? cleanType : `DIGIT${cleanType}`;
+    const yieldKey = getContractYieldKey(normalizedContract, barrier);
+    const fullKey = `${symbol}_${yieldKey}`;
+
+    const nextYields = { ...contractYieldsRef.current, [fullKey]: yieldRatio };
+    contractYieldsRef.current = nextYields;
+    setContractYields(nextYields);
+
+    if (symbol === selectedSymbolRef.current) {
+      const baseStakeVal = Math.max(0.35, parseFloat(settingsRef.current.stake || '0.35') || 0.35);
+      const scaledPayout = Number((baseStakeVal * (1 + yieldRatio)).toFixed(4));
+      setDynamicPayout(scaledPayout);
+      const bNum = barrier !== undefined ? parseInt(String(barrier), 10) : NaN;
+      if (normalizedContract === 'DIGITOVER' && !Number.isNaN(bNum)) {
+        setDynamicOverPayout(scaledPayout);
+        setDynamicOverPayouts((prev) => ({ ...prev, [bNum]: scaledPayout }));
+      } else if (normalizedContract === 'DIGITUNDER' && !Number.isNaN(bNum)) {
+        setDynamicUnderPayout(scaledPayout);
+        setDynamicUnderPayouts((prev) => ({ ...prev, [bNum]: scaledPayout }));
+      }
+    }
+  }, []);
+
+  const persistPayoutChecklist = useCallback((nextMap: Record<string, PayoutChecklistEntry>) => {
+    payoutChecklistRef.current = nextMap;
+    setPayoutChecklist(nextMap);
+    if (typeof window !== 'undefined' && !isSessionResettingRef.current) {
+      try {
+        localStorage.setItem(PAYOUT_CHECKLIST_STORAGE_KEY, JSON.stringify(nextMap));
+      } catch (err) {
+        console.error('Failed to persist payout checklist:', err);
+      }
+    }
+  }, []);
+
+  const upsertPayoutChecklistEntry = useCallback((params: {
+    symbol: string;
+    contractType: string;
+    barrier?: number;
+    stake: number;
+    settlementProfit: number;
+    settlementPayout: number;
+    payoutRatio: number;
+    source: PayoutChecklistSource;
+    lastContractId?: string | number;
+    lastAppProfit?: number;
+    settlementSynced?: boolean;
+  }) => {
+    const clean = String(params.contractType || '').toUpperCase().replace(/^DIGIT/, '');
+    const normalizedContract = clean.startsWith('DIGIT') ? clean : `DIGIT${clean}`;
+    const yieldKey = getContractYieldKey(normalizedContract, params.barrier);
+    const key = `${params.symbol}_${yieldKey}`;
+    const existing = payoutChecklistRef.current[key];
+    const ratio = Math.round(params.payoutRatio * 10000) / 10000;
+    if (!Number.isFinite(ratio) || ratio <= 0.01) return;
+
+    const isProposalOnly = params.source === 'deriv_proposal';
+    const hasLockedOrSettled = existing && (
+      existing.source === 'manual' ||
+      existing.source === 'deriv_settlement' ||
+      existing.source === 'deriv_contract' ||
+      existing.source === 'deriv_balance'
+    );
+
+    // Keep verified settlement / manual percentage intact across noisy proposals
+    if (isProposalOnly && hasLockedOrSettled) {
+      syncDynamicPayoutIndicators(params.symbol, normalizedContract, params.barrier, existing.payoutRatio);
+      return;
+    }
+
+    // Do not downgrade a manual override unless user resets it
+    if (existing?.source === 'manual' && params.source !== 'manual') {
+      if (params.settlementSynced !== undefined || params.lastAppProfit !== undefined) {
+        const updatedManual: PayoutChecklistEntry = {
+          ...existing,
+          lastStake: params.stake > 0 ? Math.round(params.stake * 100) / 100 : existing.lastStake,
+          lastSettlementProfit: params.settlementProfit > 0 ? Math.round(params.settlementProfit * 100) / 100 : existing.lastSettlementProfit,
+          lastSettlementPayout: params.settlementPayout > 0 ? Math.round(params.settlementPayout * 100) / 100 : existing.lastSettlementPayout,
+          lastContractId: params.lastContractId ?? existing.lastContractId,
+          lastAppProfit: params.lastAppProfit ?? existing.lastAppProfit,
+          settlementSynced: params.settlementSynced ?? existing.settlementSynced,
+          updatedAt: Date.now(),
+        };
+        persistPayoutChecklist({ ...payoutChecklistRef.current, [key]: updatedManual });
+      }
+      return;
+    }
+
+    const isVerifiedSource = params.source !== 'deriv_proposal';
+    const isNewContractCount =
+      isVerifiedSource &&
+      params.lastContractId !== undefined &&
+      String(params.lastContractId) !== String(existing?.lastContractId || '');
+
+    const prevCount = existing?.verifiedTradesCount || 0;
+    const nextCount = isVerifiedSource
+      ? (existing ? (isNewContractCount ? prevCount + 1 : Math.max(1, prevCount)) : 1)
+      : prevCount;
+
+    const nextEntry: PayoutChecklistEntry = {
+      key,
+      symbol: params.symbol,
+      contractType: normalizedContract,
+      barrier: params.barrier,
+      label: formatContractLabel(normalizedContract, params.barrier),
+      lastStake: Math.round(params.stake * 100) / 100,
+      lastSettlementProfit: Math.round(params.settlementProfit * 100) / 100,
+      lastSettlementPayout: Math.round(params.settlementPayout * 100) / 100,
+      payoutRatio: ratio,
+      payoutPercent: Math.round(ratio * 10000) / 100,
+      source: params.source,
+      verified: isVerifiedSource || Boolean(existing?.verified),
+      verifiedTradesCount: nextCount,
+      lastContractId: params.lastContractId ?? existing?.lastContractId,
+      lastAppProfit: params.lastAppProfit ?? existing?.lastAppProfit,
+      settlementSynced: params.settlementSynced ?? existing?.settlementSynced,
+      updatedAt: Date.now(),
+    };
+
+    persistPayoutChecklist({ ...payoutChecklistRef.current, [key]: nextEntry });
+    syncDynamicPayoutIndicators(params.symbol, normalizedContract, params.barrier, ratio);
+  }, [persistPayoutChecklist, syncDynamicPayoutIndicators]);
+
+  const reconcileTradeWithDeriv = useCallback((contractId: string, derivData: {
+    won: boolean;
+    profit: number;
+    stake: number;
+    payout?: number;
+    exitTick?: number;
+    symbol?: string;
+    contractType?: string;
+    barrier?: number;
+  }) => {
+    const cidStr = String(contractId);
+    const meta = pendingContractMetaRef.current[cidStr];
+    const matchedHistory = historyRef.current.find((t) => String(t.contract_id) === cidStr);
+    const symbol = derivData.symbol || meta?.symbol || matchedHistory?.symbol || selectedSymbolRef.current;
+    const contractType = derivData.contractType || meta?.contractType || matchedHistory?.contract_type || '';
+    const barrier = derivData.barrier ?? meta?.barrier ?? matchedHistory?.barrier;
+
+    const existingProfit = matchedHistory?.profit;
+    const appWonProfit =
+      matchedHistory?.status === 'won' && existingProfit !== undefined
+        ? existingProfit
+        : undefined;
+
+    const ratio = derivData.won
+      ? calcPayoutRatioFromSettlement(derivData.stake, derivData.profit, derivData.payout)
+      : calcPayoutRatioFromSettlement(derivData.stake, undefined, derivData.payout);
+
+    if (contractType && ratio) {
+      const expectedNet = Math.round(derivData.stake * ratio * 100) / 100;
+      const totalPayout = derivData.payout && derivData.payout > derivData.stake
+        ? derivData.payout
+        : derivData.stake + expectedNet;
+      const syncedFlag =
+        derivData.won && appWonProfit !== undefined
+          ? Math.abs(appWonProfit - derivData.profit) <= 0.02
+          : (matchedHistory?.status === 'won' || matchedHistory?.status === 'lost' ? matchedHistory.derivSynced : true);
+
+      upsertPayoutChecklistEntry({
+        symbol,
+        contractType,
+        barrier,
+        stake: derivData.stake,
+        settlementProfit: derivData.won ? derivData.profit : expectedNet,
+        settlementPayout: totalPayout,
+        payoutRatio: ratio,
+        source: derivData.won ? 'deriv_settlement' : 'deriv_contract',
+        lastContractId: cidStr,
+        lastAppProfit: matchedHistory?.profit ?? derivData.profit,
+        settlementSynced: Boolean(syncedFlag),
+      });
+    }
+
+    if (!matchedHistory) return;
+    if (matchedHistory.status === 'open' || matchedHistory.status === 'nil') return;
+
+    const profitDiff = derivData.profit - (Number(matchedHistory.profit) || 0);
+    const needsCorrection = !matchedHistory.derivSynced || Math.abs(profitDiff) > 0.005 || matchedHistory.status !== (derivData.won ? 'won' : 'lost');
+
+    if (needsCorrection) {
+      const nextStatus: 'won' | 'lost' = derivData.won ? 'won' : 'lost';
+      const nextHistory = historyRef.current.map((t) =>
+        String(t.contract_id) === cidStr
+          ? {
+              ...t,
+              status: nextStatus,
+              profit: derivData.profit,
+              exit_tick: derivData.exitTick ?? t.exit_tick,
+              derivSynced: true,
+              derivProfit: derivData.profit,
+              payoutRatioUsed: ratio ?? t.payoutRatioUsed,
+            }
+          : t
+      );
+      historyRef.current = nextHistory;
+      setHistory(nextHistory);
+
+      // Only adjust local balance if a fresh WebSocket balance push hasn't arrived in the last 3s
+      if (Math.abs(profitDiff) > 0.005 && Date.now() - lastWsBalanceAtRef.current > 3000) {
+        const adjusted = Math.round(((balanceRef.current || 0) + profitDiff + Number.EPSILON) * 100) / 100;
+        balanceRef.current = adjusted;
+        setAuthState((prev) => ({
+          ...prev,
+          balance: adjusted,
+          accounts: prev.accounts.map((acc, idx) =>
+            idx === prev.activeAccountIndex ? { ...acc, balance: adjusted } : acc
+          ),
+        }));
+      }
+    }
+  }, [upsertPayoutChecklistEntry]);
+
   const getContractYield = useCallback((type: string, barrier?: number | string): number => {
     const sym = selectedSymbolRef.current || 'R_10';
     const key = getContractYieldKey(type, barrier);
+
+    const checklistEntry = payoutChecklistRef.current[`${sym}_${key}`];
+    if (checklistEntry && Number.isFinite(checklistEntry.payoutRatio) && checklistEntry.payoutRatio > 0.01) {
+      return checklistEntry.payoutRatio;
+    }
+
     const liveYield = contractYieldsRef.current[`${sym}_${key}`];
     if (liveYield !== undefined && Number.isFinite(liveYield) && liveYield > 0.01) {
       return liveYield;
     }
 
     const clean = String(type || '').toLowerCase().replace(/^digit/, '');
-    if (clean.includes('even') || clean.includes('odd')) return 0.88;
+    if (clean.includes('even') || clean.includes('odd')) return TARGET_NET_YIELDS['even_odd'] ?? 0.90;
     if (clean.includes('match')) return TARGET_NET_YIELDS['match_any'] ?? 7.90;
     if (clean.includes('diff')) return TARGET_NET_YIELDS['diff_any'] ?? 0.091;
     if (clean.includes('over')) {
       const bVal = barrier !== undefined && barrier !== '' ? Math.floor(Number(barrier)) : 4;
       const fallback = TARGET_NET_YIELDS[`over_${bVal}`];
-      return fallback !== undefined && fallback > 0.01 ? fallback : 0.88;
+      return fallback !== undefined && fallback > 0.01 ? fallback : 0.90;
     }
     if (clean.includes('under')) {
       const bVal = barrier !== undefined && barrier !== '' ? Math.floor(Number(barrier)) : 5;
       const fallback = TARGET_NET_YIELDS[`under_${bVal}`];
-      return fallback !== undefined && fallback > 0.01 ? fallback : 0.88;
+      return fallback !== undefined && fallback > 0.01 ? fallback : 0.90;
     }
-    return 0.88;
+    return 0.90;
   }, []);
 
   const fetchProposal = useCallback((type: string, barrier?: number) => {
@@ -516,6 +759,12 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   }, [sessionProtocol]);
 
   const handleSelfSettlement = useCallback((tick: Tick) => {
+    if (pendingSettlementTimerRef.current) {
+      clearTimeout(pendingSettlementTimerRef.current);
+      pendingSettlementTimerRef.current = null;
+    }
+    pendingSettlementTickRef.current = null;
+
     if (isSessionResettingRef.current) return;
     const pendingTrades = pendingTradesRef.current;
     if (pendingTrades.length === 0) return;
@@ -525,23 +774,94 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     let anyWon = false;
     let newBalance = balanceRef.current || 0;
     const activeSym = selectedSymbolRef.current;
+    let hasUnsyncedRealTrade = false;
 
     const results = pendingTrades.map(trade => {
-      const result = settleSimulatedTrade(trade, tick.quote, newBalance, activeSym);
-      if (result.won) anyWon = true;
-      
-      if (!trade.is_virtual_trade) {
-        totalBatchProfit += result.profit;
-        totalBatchStake += trade.stake;
-        newBalance = result.newBalance;
+      if (trade.is_virtual_trade) {
+        const syncedRatio = getContractYield(trade.type, trade.barrier);
+        const result = settleSimulatedTrade(trade, tick.quote, newBalance, activeSym, syncedRatio);
+        if (result.won) anyWon = true;
+        return {
+          id: trade.id,
+          status: result.won ? 'won' as const : 'lost' as const,
+          profit: result.profit,
+          exit_tick: tick.quote,
+          derivSynced: false,
+        };
       }
-      return { 
-        id: trade.id, 
-        status: result.won ? 'won' as const : 'lost' as const, 
-        profit: result.profit, 
-        exit_tick: tick.quote 
+
+      const cid = trade.contract_id ? String(trade.contract_id) : '';
+      const derivSettled = cid ? derivSettlementCacheRef.current[cid] : undefined;
+      if (derivSettled) {
+        if (derivSettled.won) anyWon = true;
+        totalBatchProfit += derivSettled.profit;
+        totalBatchStake += derivSettled.stake || trade.stake;
+        if (derivSettled.won) {
+          newBalance = Math.round((newBalance + trade.stake + derivSettled.profit + Number.EPSILON) * 100) / 100;
+        }
+
+        const settledRatio = derivSettled.won
+          ? calcPayoutRatioFromSettlement(derivSettled.stake || trade.stake, derivSettled.profit, derivSettled.payout)
+          : calcPayoutRatioFromSettlement(derivSettled.stake || trade.stake, undefined, derivSettled.payout);
+
+        if (settledRatio) {
+          const expectedNet = Math.round(trade.stake * settledRatio * 100) / 100;
+          const totalPayout = derivSettled.payout && derivSettled.payout > trade.stake
+            ? derivSettled.payout
+            : trade.stake + expectedNet;
+          upsertPayoutChecklistEntry({
+            symbol: trade.symbol || activeSym,
+            contractType: trade.contract_type,
+            barrier: trade.barrier,
+            stake: derivSettled.stake || trade.stake,
+            settlementProfit: derivSettled.won ? derivSettled.profit : expectedNet,
+            settlementPayout: totalPayout,
+            payoutRatio: settledRatio,
+            source: derivSettled.won ? 'deriv_settlement' : 'deriv_contract',
+            lastContractId: cid,
+            lastAppProfit: derivSettled.profit,
+            settlementSynced: true,
+          });
+        }
+
+        return {
+          id: trade.id,
+          status: derivSettled.won ? 'won' as const : 'lost' as const,
+          profit: derivSettled.profit,
+          exit_tick: derivSettled.exitTick ?? tick.quote,
+          derivSynced: true,
+          derivProfit: derivSettled.profit,
+          payoutRatioUsed: settledRatio ?? trade.payoutRatioUsed,
+        };
+      }
+
+      hasUnsyncedRealTrade = true;
+      const syncedRatio = getContractYield(trade.type, trade.barrier);
+      const result = settleSimulatedTrade(trade, tick.quote, newBalance, activeSym, syncedRatio);
+      if (result.won) anyWon = true;
+      totalBatchProfit += result.profit;
+      totalBatchStake += trade.stake;
+      newBalance = result.newBalance;
+
+      return {
+        id: trade.id,
+        status: result.won ? 'won' as const : 'lost' as const,
+        profit: result.profit,
+        exit_tick: tick.quote,
+        derivSynced: false,
+        payoutRatioUsed: syncedRatio,
       };
     });
+
+    if (hasUnsyncedRealTrade && ws.current && ws.current.readyState === WebSocket.OPEN) {
+      setTimeout(() => {
+        if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+          try {
+            ws.current.send(JSON.stringify({ profit_table: 1, limit: 10, description: 1 }));
+          } catch {}
+        }
+      }, 1200);
+    }
 
     const sessionProfitBefore = historyRef.current
       .filter(t => !t.is_virtual_trade && t.status !== 'nil' && t.status !== 'open')
@@ -698,6 +1018,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           isMonitoringDexRef.current = false;
           setIsMonitoring(false);
           setIsMonitoringDex(false);
+          isHunterActiveRef.current = false;
+          setIsHunterActive(false);
+          isLastTradeHunterRef.current = false;
+          dexHunterCountRef.current = 0;
+          setDexHunterCount(0);
           pendingTradesRef.current = [];
           setIsAutoTrading(false);
           setAuthState(prev => ({
@@ -832,6 +1157,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         setConsecutiveVirtualLosses(0);
         isHuntingInRealRef.current = false;
         setIsHuntingInReal(false);
+        isHunterActiveRef.current = false;
+        setIsHunterActive(false);
+        isLastTradeHunterRef.current = false;
+        lastHunterTradeRef.current = null;
+        lastHunterMatchTargetsRef.current = [];
         dexHunterCountRef.current = 0;
         setDexHunterCount(0);
         ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
@@ -882,6 +1212,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           isMonitoringDexRef.current = false;
           setIsMonitoring(false);
           setIsMonitoringDex(false);
+          isHunterActiveRef.current = false;
+          setIsHunterActive(false);
+          isLastTradeHunterRef.current = false;
+          dexHunterCountRef.current = 0;
+          setDexHunterCount(0);
           setIsHuntingInReal(false);
           setConsecutiveVirtualLosses(0);
           pendingTradesRef.current = [];
@@ -909,40 +1244,83 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
-      if (isDex && isHunterEnabledRef.current) {
-        const nextHunterCount = dexHunterCountRef.current + 1;
-        dexHunterCountRef.current = nextHunterCount;
-        setDexHunterCount(nextHunterCount);
+      if (isHunterEnabledRef.current) {
+        if (anyWon) {
+          // Win immediately pauses Hunter and returns to waiting for the next signal
+          isHunterActiveRef.current = false;
+          setIsHunterActive(false);
+          isLastTradeHunterRef.current = false;
+          dexHunterCountRef.current = 0;
+          setDexHunterCount(0);
+        } else {
+          // Loss kickstarts Hunter (or keeps it active across consecutive losses)
+          const wasHunterStrike = isLastTradeHunterRef.current;
+          isHunterActiveRef.current = true;
+          setIsHunterActive(true);
 
-        if (settingsRef.current.isHunterCountEnabled) {
-          const hunterLimit = Math.max(1, parseInt(settingsRef.current.hunterCount || '3', 10) || 3);
-          if (nextHunterCount >= hunterLimit) {
-            isMonitoringDexRef.current = false;
-            setIsMonitoringDex(false);
-            pendingTradesRef.current = [];
-            setIsAutoTrading(false);
-            setAuthState(prev => ({
-              ...prev,
-              balance: newBalance,
-              accounts: prev.accounts.map((acc, idx) =>
-                idx === prev.activeAccountIndex ? { ...acc, balance: newBalance } : acc
-              ),
-            }));
-            toast({
-              title: 'Hunter Strike Limit Reached',
-              description: `Executed ${nextHunterCount} Hunter strike${nextHunterCount === 1 ? '' : 's'}. Calculation Dex auto-trade stopped.`,
-            });
-            return;
+          if (pendingTrades.length > 0) {
+            const firstTrade = pendingTrades[0];
+            lastHunterTradeRef.current = {
+              type: firstTrade.type,
+              barrier: firstTrade.barrier,
+            };
+            if (firstTrade.type === 'match') {
+              const matchTargets = pendingTrades
+                .map((t) => t.barrier)
+                .filter((b): b is number => typeof b === 'number' && !Number.isNaN(b));
+              if (matchTargets.length > 0) {
+                lastHunterMatchTargetsRef.current = matchTargets;
+              }
+            }
+          }
+
+          if (wasHunterStrike) {
+            const nextHunterCount = dexHunterCountRef.current + 1;
+            dexHunterCountRef.current = nextHunterCount;
+            setDexHunterCount(nextHunterCount);
+
+            if (settingsRef.current.isHunterCountEnabled) {
+              const hunterLimit = Math.max(1, parseInt(settingsRef.current.hunterCount || '3', 10) || 3);
+              if (nextHunterCount >= hunterLimit) {
+                isMonitoringRef.current = false;
+                isMonitoringDexRef.current = false;
+                setIsMonitoring(false);
+                setIsMonitoringDex(false);
+                isHunterActiveRef.current = false;
+                setIsHunterActive(false);
+                isLastTradeHunterRef.current = false;
+                pendingTradesRef.current = [];
+                setIsAutoTrading(false);
+                setAuthState(prev => ({
+                  ...prev,
+                  balance: newBalance,
+                  accounts: prev.accounts.map((acc, idx) =>
+                    idx === prev.activeAccountIndex ? { ...acc, balance: newBalance } : acc
+                  ),
+                }));
+                toast({
+                  title: 'Hunter Strike Limit Reached',
+                  description: `Executed ${nextHunterCount} Hunter strike${nextHunterCount === 1 ? '' : 's'}. Auto-trade stopped.`,
+                });
+                return;
+              }
+            }
           }
         }
+      } else {
+        isHunterActiveRef.current = false;
+        setIsHunterActive(false);
+        isLastTradeHunterRef.current = false;
       }
 
-      setAuthState(prev => ({ ...prev, balance: newBalance }));
+      if (Date.now() - lastWsBalanceAtRef.current > 1500) {
+        setAuthState(prev => ({ ...prev, balance: newBalance }));
+      }
     }
 
     pendingTradesRef.current = [];
     setIsAutoTrading(false);
-  }, []);
+  }, [getContractYield, upsertPayoutChecklistEntry]);
 
   const handleSelfSettlementRef = useRef(handleSelfSettlement);
   useEffect(() => {
@@ -1170,6 +1548,13 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             socket.send(JSON.stringify({ active_symbols: 'brief' }));
           }
         }, 400);
+        setTimeout(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            try {
+              socket.send(JSON.stringify({ profit_table: 1, limit: 15, description: 1 }));
+            } catch {}
+          }
+        }, 700);
       };
 
       socket.onmessage = (msg) => {
@@ -1234,30 +1619,165 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           const payout = Number(data.proposal.payout);
           const propSym = String(data.echo_req?.symbol || selectedSymbolRef.current);
           const propType = String(data.echo_req?.contract_type || '');
-          const propBarrier = data.echo_req?.barrier;
+          const propBarrierRaw = data.echo_req?.barrier;
+          const propBarrier = propBarrierRaw !== undefined && propBarrierRaw !== '' ? parseInt(String(propBarrierRaw), 10) : undefined;
 
           if (Number.isFinite(askPrice) && Number.isFinite(payout) && askPrice > 0 && payout > askPrice && propType) {
             const yieldRatio = Math.round(((payout - askPrice) / askPrice) * 10000) / 10000;
-            const yieldKey = getContractYieldKey(propType, propBarrier);
-            const fullKey = `${propSym}_${yieldKey}`;
-            const nextMap = { ...contractYieldsRef.current, [fullKey]: yieldRatio };
-            contractYieldsRef.current = nextMap;
-            setContractYields(nextMap);
+            upsertPayoutChecklistEntry({
+              symbol: propSym,
+              contractType: propType,
+              barrier: Number.isNaN(propBarrier as number) ? undefined : propBarrier,
+              stake: askPrice,
+              settlementProfit: payout - askPrice,
+              settlementPayout: payout,
+              payoutRatio: yieldRatio,
+              source: 'deriv_proposal',
+            });
+          }
+          return;
+        }
 
-            if (propSym === selectedSymbolRef.current) {
-              const baseStakeVal = Math.max(0.35, parseFloat(settingsRef.current.stake || '0.35') || 0.35);
-              const scaledPayout = Number((baseStakeVal * (1 + yieldRatio)).toFixed(4));
-              setDynamicPayout(scaledPayout);
-              const bNum = propBarrier !== undefined ? parseInt(String(propBarrier), 10) : NaN;
-              if (propType === 'DIGITOVER' && !Number.isNaN(bNum)) {
-                setDynamicOverPayout(scaledPayout);
-                setDynamicOverPayouts((prev) => ({ ...prev, [bNum]: scaledPayout }));
-              } else if (propType === 'DIGITUNDER' && !Number.isNaN(bNum)) {
-                setDynamicUnderPayout(scaledPayout);
-                setDynamicUnderPayouts((prev) => ({ ...prev, [bNum]: scaledPayout }));
-              }
+        if (data.msg_type === 'proposal_open_contract' && data.proposal_open_contract) {
+          const poc = data.proposal_open_contract;
+          const cid = poc.contract_id !== undefined ? String(poc.contract_id) : '';
+          if (!cid) return;
+
+          const meta = pendingContractMetaRef.current[cid];
+          const matchedHist = historyRef.current.find((t) => String(t.contract_id) === cid);
+          const symbol = String(poc.underlying || meta?.symbol || matchedHist?.symbol || selectedSymbolRef.current);
+          const contractType = String(poc.contract_type || meta?.contractType || matchedHist?.contract_type || '');
+          const barrier = meta?.barrier ?? matchedHist?.barrier ?? (poc.barrier !== undefined ? parseInt(String(poc.barrier), 10) : undefined);
+
+          const buyPrice = Number(poc.buy_price) > 0 ? Number(poc.buy_price) : (meta?.stake || matchedHist?.stake || 0);
+          const payout = Number(poc.payout);
+          const sellPrice = Number(poc.sell_price);
+          const rawProfit = Number(poc.profit);
+          const exitTickVal = Number(poc.exit_tick_value ?? poc.exit_tick);
+          const isSold = Boolean(poc.is_sold || poc.status === 'won' || poc.status === 'lost' || poc.status === 'sold');
+
+          // Capture exact contractual payout ratio immediately (even while open or before loss!)
+          if (contractType && buyPrice > 0 && Number.isFinite(payout) && payout > buyPrice) {
+            const contractRatio = calcPayoutRatioFromSettlement(buyPrice, undefined, payout);
+            if (contractRatio) {
+              upsertPayoutChecklistEntry({
+                symbol,
+                contractType,
+                barrier: Number.isNaN(barrier as number) ? undefined : barrier,
+                stake: buyPrice,
+                settlementProfit: Math.round((payout - buyPrice + Number.EPSILON) * 100) / 100,
+                settlementPayout: payout,
+                payoutRatio: contractRatio,
+                source: 'deriv_contract',
+                lastContractId: cid,
+              });
             }
           }
+
+          if (isSold && buyPrice > 0) {
+            const won =
+              poc.status === 'won' ||
+              (Number.isFinite(rawProfit) && rawProfit > 0) ||
+              (Number.isFinite(sellPrice) && sellPrice > buyPrice);
+            const exactProfit = Number.isFinite(rawProfit)
+              ? Math.round((rawProfit + Number.EPSILON) * 100) / 100
+              : (won && Number.isFinite(sellPrice)
+                  ? Math.round((sellPrice - buyPrice + Number.EPSILON) * 100) / 100
+                  : -Math.round((buyPrice + Number.EPSILON) * 100) / 100);
+            const exactPayout = Number.isFinite(payout) && payout > buyPrice
+              ? payout
+              : (won ? Math.round((buyPrice + exactProfit + Number.EPSILON) * 100) / 100 : undefined);
+
+            const settlement = {
+              won,
+              profit: exactProfit,
+              stake: buyPrice,
+              payout: exactPayout,
+              exitTick: Number.isFinite(exitTickVal) ? exitTickVal : undefined,
+              settledAt: Date.now(),
+            };
+            derivSettlementCacheRef.current[cid] = settlement;
+
+            if (poc.id && socket.readyState === WebSocket.OPEN) {
+              try {
+                socket.send(JSON.stringify({ forget: poc.id }));
+              } catch {}
+            }
+
+            const isStillPending = pendingTradesRef.current.some((t) => String(t.contract_id) === cid);
+            if (isStillPending) {
+              const allRealSettled = pendingTradesRef.current.every(
+                (t) => t.is_virtual_trade || (t.contract_id && Boolean(derivSettlementCacheRef.current[String(t.contract_id)]))
+              );
+              if (allRealSettled) {
+                if (pendingSettlementTimerRef.current) {
+                  clearTimeout(pendingSettlementTimerRef.current);
+                  pendingSettlementTimerRef.current = null;
+                }
+                const tickToUse = pendingSettlementTickRef.current || {
+                  quote: settlement.exitTick ?? 0,
+                  epoch: Math.floor(Date.now() / 1000),
+                  id: `deriv-${cid}`,
+                };
+                handleSelfSettlementRef.current(tickToUse);
+              }
+            } else {
+              reconcileTradeWithDeriv(cid, {
+                ...settlement,
+                symbol,
+                contractType,
+                barrier: Number.isNaN(barrier as number) ? undefined : barrier,
+              });
+            }
+          }
+          return;
+        }
+
+        if (data.msg_type === 'profit_table' && Array.isArray(data.profit_table?.transactions)) {
+          data.profit_table.transactions.forEach((tx: any) => {
+            const cid = tx?.contract_id !== undefined ? String(tx.contract_id) : '';
+            const buyPrice = Number(tx?.buy_price);
+            const sellPrice = Number(tx?.sell_price);
+            const payout = Number(tx?.payout);
+            if (!cid || !Number.isFinite(buyPrice) || buyPrice <= 0 || !Number.isFinite(sellPrice)) return;
+
+            const exactProfit = Math.round((sellPrice - buyPrice + Number.EPSILON) * 100) / 100;
+            const won = exactProfit > 0;
+            const shortcode = String(tx?.shortcode || '').toUpperCase();
+            let parsedContract = '';
+            let parsedSymbol = '';
+            let parsedBarrier: number | undefined;
+            if (shortcode) {
+              const parts = shortcode.split('_');
+              if (parts.length >= 2) {
+                parsedContract = parts[0];
+                parsedSymbol = parts[1];
+                const lastPart = parts[parts.length - 1];
+                if (/^\d+$/.test(lastPart) && ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(parsedContract)) {
+                  parsedBarrier = parseInt(lastPart, 10);
+                }
+              }
+            }
+
+            const settlement = {
+              won,
+              profit: exactProfit,
+              stake: buyPrice,
+              payout: Number.isFinite(payout) && payout > buyPrice ? payout : (won ? sellPrice : undefined),
+              settledAt: Date.now(),
+            };
+            derivSettlementCacheRef.current[cid] = {
+              ...derivSettlementCacheRef.current[cid],
+              ...settlement,
+            };
+
+            reconcileTradeWithDeriv(cid, {
+              ...settlement,
+              symbol: parsedSymbol || undefined,
+              contractType: parsedContract || undefined,
+              barrier: parsedBarrier,
+            });
+          });
           return;
         }
 
@@ -1284,7 +1804,25 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
               return [newTick, ...prev].slice(0, 10000);
             });
             if (pendingTradesRef.current.length > 0) {
-              handleSelfSettlementRef.current(newTick);
+              const allVirtualOrDerivSettled = pendingTradesRef.current.every(
+                (t) =>
+                  t.is_virtual_trade ||
+                  (t.contract_id !== undefined && Boolean(derivSettlementCacheRef.current[String(t.contract_id)]))
+              );
+              if (allVirtualOrDerivSettled) {
+                handleSelfSettlementRef.current(newTick);
+              } else {
+                pendingSettlementTickRef.current = newTick;
+                if (!pendingSettlementTimerRef.current) {
+                  pendingSettlementTimerRef.current = setTimeout(() => {
+                    pendingSettlementTimerRef.current = null;
+                    if (pendingTradesRef.current.length > 0) {
+                      const tickFallback = pendingSettlementTickRef.current || newTick;
+                      handleSelfSettlementRef.current(tickFallback);
+                    }
+                  }, 1150);
+                }
+              }
             }
           }
         }
@@ -1311,7 +1849,16 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (data.msg_type === 'balance') {
-          setAuthState(prev => ({ ...prev, balance: data.balance.balance, currency: data.balance.currency }));
+          lastWsBalanceAtRef.current = Date.now();
+          balanceRef.current = Number(data.balance.balance) || 0;
+          setAuthState(prev => ({
+            ...prev,
+            balance: data.balance.balance,
+            currency: data.balance.currency,
+            accounts: prev.accounts.map((acc, idx) =>
+              idx === prev.activeAccountIndex ? { ...acc, balance: data.balance.balance, currency: data.balance.currency } : acc
+            ),
+          }));
           setIsAuthorizing(false);
         }
       };
@@ -1386,7 +1933,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         toast({ variant: "destructive", title: "WebSocket Disconnected", description: err.message || "Retrying persistent WebSocket connection..." });
       }
     }
-  }, [getSessionToken, updateNetworkMetricsFromLatency, writeRecoverySnapshot]);
+  }, [getSessionToken, updateNetworkMetricsFromLatency, writeRecoverySnapshot, upsertPayoutChecklistEntry, reconcileTradeWithDeriv]);
 
   useEffect(() => {
     if (!ws.current || ws.current.readyState !== WebSocket.OPEN) return;
@@ -1525,20 +2072,55 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
       const result = await res.json().catch(() => ({ ok: false, error: res.statusText || `HTTP ${res.status}` }));
       if (result.ok) {
+        const cid = result.data.contract_id;
+        const actualBuyPrice = Number(result.data.buy_price);
+        const actualStake = Number.isFinite(actualBuyPrice) && actualBuyPrice > 0
+          ? Math.round((actualBuyPrice + Number.EPSILON) * 100) / 100
+          : Math.round((stake + Number.EPSILON) * 100) / 100;
+        const contractType = `DIGIT${params.type.toUpperCase()}`;
+        const tradeId = `trade-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+
+        if (cid !== undefined && cid !== null) {
+          const cidStr = String(cid);
+          pendingContractMetaRef.current[cidStr] = {
+            tradeId,
+            symbol: selectedSymbol,
+            type: params.type,
+            contractType,
+            barrier: params.barrier,
+            stake: actualStake,
+            preTradeBalance: balanceRef.current || 0,
+            placedAt: Date.now(),
+          };
+
+          if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+            try {
+              ws.current.send(JSON.stringify({
+                proposal_open_contract: 1,
+                contract_id: /^\d+$/.test(cidStr) ? Number(cidStr) : cidStr,
+                subscribe: 1,
+              }));
+            } catch (pocErr) {
+              console.warn('Deriv proposal_open_contract subscribe failed:', pocErr);
+            }
+          }
+        }
+
         const newItem: TradeHistoryItem = {
-          id: `trade-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+          id: tradeId,
           symbol: selectedSymbol,
           type: params.type,
-          contract_type: `DIGIT${params.type.toUpperCase()}`,
-          stake,
+          contract_type: contractType,
+          stake: actualStake,
           status: 'open',
           timestamp: Date.now(),
           entry_epoch: Date.now() / 1000,
           entry_tick: currentTicks[0]?.quote || 0,
           barrier: params.barrier,
           martingale_level: activeMtgLevel,
-          dynamic_payout: Number((stake * (1 + payoutRatio)).toFixed(4)),
-          contract_id: result.data.contract_id
+          dynamic_payout: Number((actualStake * (1 + payoutRatio)).toFixed(4)),
+          contract_id: cid,
+          payoutRatioUsed: payoutRatio,
         };
         historyRef.current = [newItem, ...historyRef.current];
         setHistory(prev => [newItem, ...prev]);
@@ -1575,45 +2157,49 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     const parsedBarrier = parseInt(strategyParams.dexBarrier ?? '4', 10);
     const barrier = Number.isNaN(parsedBarrier) ? 4 : Math.max(0, Math.min(8, parsedBarrier));
 
-    const candidatePatterns = isHunterEnabled
-      ? historicalAnalysis.discoveredPatterns.slice(0, 10)
-      : [historicalAnalysis.discoveredPatterns[0]];
+    const resolvePatternTrade = (pattern: DiscoveredPattern): { type: string; barrier?: number } => {
+      const outcome = pattern.bestOutcome;
+      if (outcome === 'EVEN') return { type: 'even' };
+      if (outcome === 'ODD') return { type: 'odd' };
+      if (outcome.includes('OVER')) {
+        return { type: 'over', barrier: parseInt(outcome.split(' ')[1], 10) };
+      }
+      if (outcome.includes('UNDER')) {
+        return { type: 'under', barrier: parseInt(outcome.split(' ')[1], 10) };
+      }
+      return { type: 'even' };
+    };
 
-    let matchedPattern: DiscoveredPattern | null = null;
-    for (const candidate of candidatePatterns) {
-      const len = candidate.sequence.length;
-      if (len <= 0 || currentTicks.length < len) continue;
-      const samples = currentTicks.slice(0, len).reverse();
-      const currentSeq = samples.map(t => {
-        const d = getDigit(t.quote, selectedSymbol);
-        if (mode === 'even_odd') return d % 2 === 0 ? 'E' : 'O';
-        return d > barrier ? 'H' : 'L';
-      }).join('');
+    const hunterKickstarted = isHunterEnabled && isHunterActiveRef.current;
+    let tradeToExecute: { type: string; barrier?: number } | null = null;
 
-      if (currentSeq === candidate.sequence) {
-        matchedPattern = candidate;
-        break;
+    if (hunterKickstarted) {
+      tradeToExecute = lastHunterTradeRef.current || resolvePatternTrade(historicalAnalysis.discoveredPatterns[0]);
+    } else {
+      const primaryPattern = historicalAnalysis.discoveredPatterns[0];
+      if (primaryPattern) {
+        const len = primaryPattern.sequence.length;
+        if (len > 0 && currentTicks.length >= len) {
+          const samples = currentTicks.slice(0, len).reverse();
+          const currentSeq = samples.map(t => {
+            const d = getDigit(t.quote, selectedSymbol);
+            if (mode === 'even_odd') return d % 2 === 0 ? 'E' : 'O';
+            return d > barrier ? 'H' : 'L';
+          }).join('');
+
+          if (currentSeq === primaryPattern.sequence) {
+            tradeToExecute = resolvePatternTrade(primaryPattern);
+          }
+        }
       }
     }
 
-    if (matchedPattern) {
-      const outcome = matchedPattern.bestOutcome;
-      let type = 'even';
-      let tradeBarrier: number | undefined;
-
-      if (outcome === 'EVEN') type = 'even';
-      else if (outcome === 'ODD') type = 'odd';
-      else if (outcome.includes('OVER')) {
-        type = 'over';
-        tradeBarrier = parseInt(outcome.split(' ')[1]);
-      } else if (outcome.includes('UNDER')) {
-        type = 'under';
-        tradeBarrier = parseInt(outcome.split(' ')[1]);
-      }
-
+    if (tradeToExecute) {
+      lastHunterTradeRef.current = tradeToExecute;
+      isLastTradeHunterRef.current = hunterKickstarted;
       lastDexEpochRef.current = tickKey;
       setIsAutoTrading(true);
-      placeTrade({ type, barrier: tradeBarrier }).then(t => {
+      placeTrade(tradeToExecute).then(t => {
         if (t) pendingTradesRef.current = [t];
         else setIsAutoTrading(false);
       }).catch(err => {
@@ -1621,7 +2207,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         setIsAutoTrading(false);
       });
     }
-  }, [currentTicks, isConnected, isMonitoringDex, isHunterEnabled, historicalAnalysis, isAutoTrading, strategyParams.dexAnalysisMode, strategyParams.dexBarrier, selectedSymbol, placeTrade]);
+  }, [currentTicks, isConnected, isMonitoringDex, isHunterEnabled, isHunterActive, historicalAnalysis, isAutoTrading, strategyParams.dexAnalysisMode, strategyParams.dexBarrier, selectedSymbol, placeTrade]);
 
   const login = async (pat: string, mode: 'pat' | 'api', remember: boolean = false) => {
     setIsAuthorizing(true);
@@ -1809,6 +2395,30 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           }
         } catch (pnlErr) {
           console.error('Failed to restore Total PnL state:', pnlErr);
+        }
+
+        // Always restore saved Deriv payout checklist so confirmed contract payouts persist across sessions
+        try {
+          const rawChecklist = localStorage.getItem(PAYOUT_CHECKLIST_STORAGE_KEY);
+          if (rawChecklist) {
+            const parsedChecklist = JSON.parse(rawChecklist);
+            if (parsedChecklist && typeof parsedChecklist === 'object') {
+              const restoredChecklist: Record<string, PayoutChecklistEntry> = {};
+              const seededYields: Record<string, number> = { ...contractYieldsRef.current };
+              Object.entries(parsedChecklist).forEach(([k, entry]: [string, any]) => {
+                if (entry && Number.isFinite(Number(entry.payoutRatio)) && Number(entry.payoutRatio) > 0.01) {
+                  restoredChecklist[k] = entry as PayoutChecklistEntry;
+                  seededYields[k] = Number(entry.payoutRatio);
+                }
+              });
+              payoutChecklistRef.current = restoredChecklist;
+              setPayoutChecklist(restoredChecklist);
+              contractYieldsRef.current = seededYields;
+              setContractYields(seededYields);
+            }
+          }
+        } catch (checklistErr) {
+          console.error('Failed to restore payout checklist:', checklistErr);
         }
 
         const proto = savedProtocol ? JSON.parse(savedProtocol) : DEFAULT_SESSION_PROTOCOL;
@@ -2496,9 +3106,25 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     const tickKey = latestTick.id || latestTick.epoch;
     if (lastDigitMatchEpochRef.current === tickKey) return;
 
+    const hunterKickstarted = isHunterEnabled && isHunterActiveRef.current;
     let targets: number[] = [];
 
-    if (strategyParams.matchStrategy === 'scanner') {
+    if (hunterKickstarted) {
+      if (strategyParams.matchStrategy === 'exit_digit') {
+        const exitDigit = getDigit(latestTick.quote, selectedSymbol);
+        if (!Number.isNaN(exitDigit)) targets = [exitDigit];
+      } else if (lastHunterMatchTargetsRef.current.length > 0) {
+        targets = lastHunterMatchTargetsRef.current;
+      } else if (strategyParams.matchStrategy === 'input') {
+        targets = (strategyParams.matchDigitsToTrade || '')
+          .split(',')
+          .map((s) => parseInt(s.trim(), 10))
+          .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 9);
+      } else {
+        const analyzeCount = Math.max(1, Math.min(5, parseInt(executionSettings.digitsToAnalyze || '1', 10) || 1));
+        targets = matchedDigits.slice(0, analyzeCount);
+      }
+    } else if (strategyParams.matchStrategy === 'scanner') {
       const samplesCount = Math.max(1, parseInt(executionSettings.tickSample || '30', 10) || 30);
       const analyzeCount = Math.max(1, Math.min(5, parseInt(executionSettings.digitsToAnalyze || '1', 10) || 1));
       if (currentTicks.length < samplesCount || matchedDigits.length < analyzeCount) return;
@@ -2527,6 +3153,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
     if (targets.length === 0) return;
 
+    lastHunterMatchTargetsRef.current = targets;
+    isLastTradeHunterRef.current = hunterKickstarted;
     lastDigitMatchEpochRef.current = tickKey;
     setIsAutoTrading(true);
 
@@ -2548,6 +3176,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     isMonitoring,
     activeRobotId,
     isAutoTrading,
+    isHunterEnabled,
+    isHunterActive,
     currentTicks,
     matchedDigits,
     selectedSymbol,
@@ -2568,21 +3198,29 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     const tickKey = latestTick.id || latestTick.epoch;
     if (lastAiTradeEpochRef.current === tickKey) return;
 
-    const targetMissing = Math.max(1, parseInt(strategyParams.aiMissingDigitsCount || '3', 10) || 3);
-    const overMissing = aiGaps.over.length;
-    const underMissing = aiGaps.under.length;
-    if (overMissing < targetMissing && underMissing < targetMissing) return;
-
-    const tradeStrongerOver = overMissing >= underMissing;
+    const hunterKickstarted = isHunterEnabled && isHunterActiveRef.current;
     let tradeParams: { type: string; barrier?: number };
-    if (strategyParams.aiScannerMode === 'even_odd') {
-      tradeParams = { type: tradeStrongerOver ? 'even' : 'odd' };
+
+    if (hunterKickstarted && lastHunterTradeRef.current) {
+      tradeParams = lastHunterTradeRef.current;
     } else {
-      tradeParams = tradeStrongerOver
-        ? { type: 'over', barrier: parseInt(strategyParams.overBarrier || '4', 10) }
-        : { type: 'under', barrier: parseInt(strategyParams.underBarrier || '5', 10) };
+      const targetMissing = Math.max(1, parseInt(strategyParams.aiMissingDigitsCount || '3', 10) || 3);
+      const overMissing = aiGaps.over.length;
+      const underMissing = aiGaps.under.length;
+      if (!hunterKickstarted && overMissing < targetMissing && underMissing < targetMissing) return;
+
+      const tradeStrongerOver = overMissing >= underMissing;
+      if (strategyParams.aiScannerMode === 'even_odd') {
+        tradeParams = { type: tradeStrongerOver ? 'even' : 'odd' };
+      } else {
+        tradeParams = tradeStrongerOver
+          ? { type: 'over', barrier: parseInt(strategyParams.overBarrier || '4', 10) }
+          : { type: 'under', barrier: parseInt(strategyParams.underBarrier || '5', 10) };
+      }
     }
 
+    lastHunterTradeRef.current = tradeParams;
+    isLastTradeHunterRef.current = hunterKickstarted;
     lastAiTradeEpochRef.current = tickKey;
     setIsAutoTrading(true);
     placeTrade(tradeParams)
@@ -2599,6 +3237,8 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     isMonitoring,
     activeRobotId,
     isAutoTrading,
+    isHunterEnabled,
+    isHunterActive,
     currentTicks,
     aiGaps,
     strategyParams.aiMissingDigitsCount,
@@ -2635,6 +3275,82 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       setIsAutoTrading(false);
     });
   }, [magicSignal, isConnected, isMonitoring, activeRobotId, isAutoTrading, currentTicks, strategyParams.overBarrier, strategyParams.underBarrier, placeTrade]);
+
+  const setManualPayoutPercent = useCallback((key: string, percent: number) => {
+    const existing = payoutChecklistRef.current[key];
+    if (!existing) return;
+    if (!Number.isFinite(percent) || percent <= 1 || percent > 1500) return;
+
+    const ratio = Math.round((percent / 100) * 10000) / 10000;
+    const baseStake = existing.lastStake > 0
+      ? existing.lastStake
+      : Math.max(0.35, parseFloat(settingsRef.current.stake || '0.35') || 0.35);
+    const expectedNet = Math.round(baseStake * ratio * 100) / 100;
+
+    upsertPayoutChecklistEntry({
+      symbol: existing.symbol,
+      contractType: existing.contractType,
+      barrier: existing.barrier,
+      stake: baseStake,
+      settlementProfit: expectedNet,
+      settlementPayout: Math.round((baseStake + expectedNet) * 100) / 100,
+      payoutRatio: ratio,
+      source: 'manual',
+      settlementSynced: true,
+    });
+  }, [upsertPayoutChecklistEntry]);
+
+  const resetPayoutChecklistEntry = useCallback((key: string) => {
+    const nextMap = { ...payoutChecklistRef.current };
+    const removed = nextMap[key];
+    delete nextMap[key];
+    persistPayoutChecklist(nextMap);
+
+    const nextYields = { ...contractYieldsRef.current };
+    delete nextYields[key];
+    contractYieldsRef.current = nextYields;
+    setContractYields(nextYields);
+
+    if (removed) {
+      delete proposalSentAtRef.current[key];
+      fetchProposal(removed.contractType, removed.barrier);
+    }
+  }, [persistPayoutChecklist, fetchProposal]);
+
+  const clearPayoutChecklist = useCallback(() => {
+    payoutChecklistRef.current = {};
+    setPayoutChecklist({});
+    contractYieldsRef.current = {};
+    setContractYields({});
+    proposalSentAtRef.current = {};
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(PAYOUT_CHECKLIST_STORAGE_KEY);
+    }
+    toast({
+      title: 'Payout Checklist Cleared',
+      description: 'Saved Deriv contract payout records have been reset.',
+    });
+  }, []);
+
+  const syncDerivSettlements = useCallback(() => {
+    if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+      try {
+        ws.current.send(JSON.stringify({ profit_table: 1, limit: 20, description: 1 }));
+      } catch {}
+    }
+    proposalSentAtRef.current = {};
+    const overB = parseInt(strategyParamsRef.current.overBarrier || '4', 10);
+    const underB = parseInt(strategyParamsRef.current.underBarrier || '5', 10);
+    const dexB = parseInt(strategyParamsRef.current.dexBarrier ?? '4', 10);
+    fetchProposal('EVEN');
+    fetchProposal('ODD');
+    if (!Number.isNaN(overB)) fetchProposal('OVER', overB);
+    if (!Number.isNaN(underB)) fetchProposal('UNDER', underB);
+    if (!Number.isNaN(dexB)) {
+      fetchProposal('OVER', dexB);
+      fetchProposal('UNDER', 9 - dexB);
+    }
+  }, [fetchProposal]);
 
   return (
     <DerivContext.Provider value={{ 
@@ -2685,8 +3401,18 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           }
         }
       }, 
-      isAutoTrading, isBotEnabled, setIsBotEnabled, isHunterEnabled, setIsHunterEnabled, 
-      isMonitoring, setIsMonitoring, 
+      isAutoTrading, isBotEnabled, setIsBotEnabled, isHunterEnabled, isHunterActive, setIsHunterEnabled, 
+      isMonitoring,
+      setIsMonitoring: (val) => {
+        isHunterActiveRef.current = false;
+        setIsHunterActive(false);
+        isLastTradeHunterRef.current = false;
+        lastHunterTradeRef.current = null;
+        lastHunterMatchTargetsRef.current = [];
+        dexHunterCountRef.current = 0;
+        setDexHunterCount(0);
+        setIsMonitoring(val);
+      }, 
       stopBotSession: () => setIsAutoTrading(false), switchAccount, 
       isInitializing, isAuthorizing, overrides: [], updateOverride: () => {}, 
       deleteOverride: () => {}, 
@@ -2695,7 +3421,16 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       terminalMessage, setTerminalMessage, acknowledgeTerminalMessage: () => setTerminalMessage(null), 
       sessionStartingBalance: null, sessionStartTime: null, currentMartingaleLevel, 
       isWaitingForSignal: !magicSignal, activeRobotId, 
-      setActiveRobotId, 
+      setActiveRobotId: (id) => {
+        isHunterActiveRef.current = false;
+        setIsHunterActive(false);
+        isLastTradeHunterRef.current = false;
+        lastHunterTradeRef.current = null;
+        lastHunterMatchTargetsRef.current = [];
+        dexHunterCountRef.current = 0;
+        setDexHunterCount(0);
+        setActiveRobotId(id);
+      }, 
       matchedDigits, protocolStatus: {
         message: executionSettings.isLossHookEnabled
           ? (isHuntingInReal
@@ -2713,15 +3448,17 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
                   : `RATIO MODE ${ratioRecoveryState.mode} · TARGET $${ratioRecoveryState.modePoolTarget.toFixed(2)} (${ratioRecoveryState.subLossPool > 0 ? `SUB-RECOVERY $${ratioRecoveryState.subLossPool.toFixed(2)}` : `STEP $${ratioRecoveryState.stepTargetProfit.toFixed(2)}`})`)
               : (activeRobotId === 'calculation_dex' && executionSettings.isVirtualShiftsEnabled)
                 ? `REAL ACCOUNT · ${consecutiveRealLosses}/${Math.max(1, parseInt(executionSettings.virtualShifts || '2', 10) || 2)} LOSSES TO SHIFT · LVL ${currentMartingaleLevel}`
-                : executionSettings.isAutoMartingaleEnabled && currentMartingaleLevel > 0
-                  ? `AUTO MTG LVL ${currentMartingaleLevel} · RECOVER $${calcAutoMartingaleLoss(history, currentMartingaleLevel).toFixed(2)}`
-                  : (currentMartingaleLevel > 0
-                      ? `RECOVERY LEVEL ${currentMartingaleLevel}`
-                      : (activeRobotId === 'calculation_dex' && isHunterEnabled
-                          ? (executionSettings.isHunterCountEnabled
-                              ? `HUNTER TOP 10 ACTIVE (${dexHunterCount}/${Math.max(1, parseInt(executionSettings.hunterCount || '3', 10) || 3)})`
-                              : 'HUNTER TOP 10 ACTIVE')
-                          : 'BASE STRIKE ACTIVE')),
+                : (isHunterEnabled && isHunterActive)
+                  ? (executionSettings.isHunterCountEnabled
+                      ? `HUNTER ACTIVE · RECOVERY STRIKES (${dexHunterCount}/${Math.max(1, parseInt(executionSettings.hunterCount || '3', 10) || 3)})`
+                      : 'HUNTER ACTIVE · RECOVERY STRIKES')
+                  : executionSettings.isAutoMartingaleEnabled && currentMartingaleLevel > 0
+                    ? `AUTO MTG LVL ${currentMartingaleLevel} · RECOVER $${calcAutoMartingaleLoss(history, currentMartingaleLevel).toFixed(2)}`
+                    : (currentMartingaleLevel > 0
+                        ? `RECOVERY LEVEL ${currentMartingaleLevel}`
+                        : (isHunterEnabled
+                            ? 'HUNTER ARMED · WAITING FOR SIGNAL'
+                            : 'BASE STRIKE ACTIVE')),
       },
       isConnected,
       isReconnecting,
@@ -2734,6 +3471,13 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       isAnalyzingDex, historicalAnalysis,
       isMonitoringDex,
       setIsMonitoringDex: (val) => {
+        isHunterActiveRef.current = false;
+        setIsHunterActive(false);
+        isLastTradeHunterRef.current = false;
+        lastHunterTradeRef.current = null;
+        lastHunterMatchTargetsRef.current = [];
+        dexHunterCountRef.current = 0;
+        setDexHunterCount(0);
         if (val) {
           setConsecutiveVirtualLosses(0);
           setIsHuntingInReal(false);
@@ -2741,8 +3485,6 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           setConsecutiveRealLosses(0);
           isVirtualShiftedRef.current = false;
           setIsVirtualShifted(false);
-          dexHunterCountRef.current = 0;
-          setDexHunterCount(0);
         }
         setIsMonitoringDex(val);
       },
@@ -2802,7 +3544,12 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           title: 'Total PnL Reset',
           description: 'Total PnL and session count have been reset to zero.',
         });
-      }
+      },
+      payoutChecklist,
+      setManualPayoutPercent,
+      resetPayoutChecklistEntry,
+      clearPayoutChecklist,
+      syncDerivSettlements,
     }}>
       {children}
     </DerivContext.Provider>

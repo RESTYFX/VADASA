@@ -19,7 +19,7 @@ export function ContinuityControls() {
     executionSettings, setExecutionSettings, 
     isMonitoring, setIsMonitoring,
     currentMartingaleLevel, authState,
-    isHunterEnabled, setIsHunterEnabled,
+    isHunterEnabled, isHunterActive, setIsHunterEnabled,
     protocolStatus, fetchProposal, getContractYield
   } = useDeriv();
   
@@ -54,9 +54,19 @@ export function ContinuityControls() {
             Continuity Flow Console
           </CardTitle>
           <div className="flex items-center gap-3">
-             <div className="flex items-center gap-1.5 px-2 py-1 bg-white/5 rounded-full border border-white/10 shadow-sm">
-                <HunterIcon className={cn("w-3 h-3", isHunterEnabled ? "text-primary" : "text-muted-foreground")} />
-                <span className="text-[9px] font-bold uppercase text-foreground/80">Hunter</span>
+             <div
+               className={cn(
+                 "flex items-center gap-1.5 px-2 py-1 rounded-full border shadow-sm",
+                 isHunterEnabled && isHunterActive
+                   ? "bg-amber-500/15 border-amber-500/40"
+                   : "bg-white/5 border-white/10"
+               )}
+               title="Waits for signal; activates only on loss and pauses immediately on win"
+             >
+                <HunterIcon className={cn("w-3 h-3", isHunterActive ? "text-amber-400 animate-pulse" : isHunterEnabled ? "text-primary" : "text-muted-foreground")} />
+                <span className="text-[9px] font-bold uppercase text-foreground/80">
+                  {isHunterEnabled && isHunterActive ? 'Hunter Live' : 'Hunter'}
+                </span>
                 <Switch checked={isHunterEnabled} onCheckedChange={setIsHunterEnabled} className="h-4 w-8" />
              </div>
              <div className="flex items-center gap-2 px-3 py-1 bg-white/5 rounded-full border border-white/10 shadow-sm">
@@ -399,7 +409,11 @@ export function ContinuityControls() {
           <div className="p-4 rounded-xl border-2 border-dashed border-primary/20 bg-background flex flex-col items-center justify-center gap-3 animate-in fade-in slide-in-from-bottom-2">
             <div className="flex items-center gap-2 text-[10px] font-bold text-primary uppercase tracking-[0.2em] animate-pulse">
                <Loader2 className="w-3 h-3 animate-spin" />
-               {isPatternMode ? 'Syncing Sequence Matrix' : isHunterEnabled ? 'Executing Hunter Overdrive' : 'Monitoring Sequential Flow'}
+               {isPatternMode
+                 ? 'Syncing Sequence Matrix'
+                 : isHunterEnabled
+                   ? (isHunterActive ? 'Hunter Active · Loss Recovery' : 'Hunter Armed · Waiting Signal')
+                   : 'Monitoring Sequential Flow'}
             </div>
             <span className="text-[8px] font-bold text-muted-foreground uppercase tracking-widest text-center border-t border-dashed border-white/10 pt-2 w-full max-w-[180px]">
               {currentMartingaleLevel > 0 ? `RECOVERY LEVEL ${currentMartingaleLevel}` : 'Monitoring Protocol Stability...'}
