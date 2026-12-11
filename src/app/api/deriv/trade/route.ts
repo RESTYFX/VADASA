@@ -1,6 +1,12 @@
 
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
+import {
+  PAYOUT_CHECKLIST_COOKIE_NAME,
+  recordBackendPayoutSettlement,
+  serializeChecklistCookie,
+  verifySettlementAgainstBackendChecklist,
+} from '@/lib/payout-checklist-store';
 
 export async function POST(request: Request) {
   try {
@@ -101,14 +107,73 @@ export async function POST(request: Request) {
       }, { status: 400 });
     }
 
-    return NextResponse.json({ 
-      ok: true, 
+    const buyPriceNum = Number(tx.buy_price) > 0 ? Number(tx.buy_price) : parseFloat(String(stake));
+    const txPayoutNum = Number(tx.payout);
+    const parsedBarrier = needsBarrier && barrier !== undefined && barrier !== '' ? parseInt(String(barrier), 10) : undefined;
+    const rawChecklistCookie = cookieStore.get(PAYOUT_CHECKLIST_COOKIE_NAME)?.value;
+
+    let verifiedRatio: number | null = null;
+    let updatedCookieValue: string | null = null;
+
+    if (Number.isFinite(txPayoutNum) && txPayoutNum > buyPriceNum) {
+      const recorded = await recordBackendPayoutSettlement(
+        {
+          symbol,
+          contractType: contract_type,
+          barrier: parsedBarrier,
+          stake: buyPriceNum,
+          totalPayout: txPayoutNum,
+          contractId: tx.contract_id,
+          source: 'deriv_contract',
+        },
+        rawChecklistCookie
+      );
+      verifiedRatio = recorded.entry?.payoutRatio ?? null;
+      updatedCookieValue = serializeChecklistCookie(recorded.checklist);
+    } else {
+      const checked = await verifySettlementAgainstBackendChecklist(
+        {
+          symbol,
+          contractType: contract_type,
+          barrier: parsedBarrier,
+          stake: buyPriceNum,
+        },
+        rawChecklistCookie
+      );
+      verifiedRatio = checked.verifiedRatio;
+    }
+
+    const expectedNetProfit =
+      verifiedRatio !== null ? Math.round((buyPriceNum * verifiedRatio + Number.EPSILON) * 100) / 100 : null;
+
+    const res = NextResponse.json({
+      ok: true,
       data: {
         contract_id: tx.contract_id,
         transaction_id: tx.transaction_id,
-        buy_price: tx.buy_price
-      } 
+        buy_price: tx.buy_price,
+        ...(Number.isFinite(txPayoutNum) && txPayoutNum > 0 ? { payout: txPayoutNum } : {}),
+        ...(verifiedRatio !== null ? { checklist_payout_ratio: verifiedRatio } : {}),
+        ...(expectedNetProfit !== null ? { expected_net_profit: expectedNetProfit } : {}),
+      }
     });
+
+    if (updatedCookieValue) {
+      const isHttps =
+        request.headers.get('x-forwarded-proto') === 'https' ||
+        request.url.startsWith('https://') ||
+        (request.headers.get('origin') || '').startsWith('https://') ||
+        (request.headers.get('referer') || '').startsWith('https://');
+      res.cookies.set(PAYOUT_CHECKLIST_COOKIE_NAME, updatedCookieValue, {
+        httpOnly: true,
+        secure: isHttps,
+        sameSite: isHttps ? 'none' : 'lax',
+        path: '/',
+        maxAge: 60 * 60 * 24 * 7,
+      });
+    }
+
+    return res;
   } catch (error: any) {
     console.error('Deriv trade route error:', error);
     return NextResponse.json({ error: error.message || 'Neural Link Timeout' }, { status: 500 });

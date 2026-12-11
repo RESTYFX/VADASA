@@ -312,8 +312,5 @@ export interface DerivContextType {
   setTotalPnlEnabled: (enabled: boolean) => void;
   resetTotalPnl: () => void;
   payoutChecklist: Record<string, PayoutChecklistEntry>;
-  setManualPayoutPercent: (key: string, percent: number) => void;
-  resetPayoutChecklistEntry: (key: string) => void;
-  clearPayoutChecklist: () => void;
   syncDerivSettlements: () => void;
 }

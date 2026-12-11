@@ -9,7 +9,6 @@ import { SidebarNav } from '@/components/dashboard/sidebar-nav';
 import { SidebarProvider, SidebarInset } from '@/components/ui/sidebar';
 import { TickTape } from '@/components/dashboard/tick-tape';
 import { TotalPnlBar } from '@/components/dashboard/total-pnl-bar';
-import { PayoutChecklistBar } from '@/components/dashboard/payout-checklist-bar';
 import { OverUnderBar } from '@/components/dashboard/over-under-bar';
 import { AdminView } from '@/components/admin/admin-view';
 import { Loader2, PartyPopper, ShieldAlert, WifiOff, RefreshCw } from 'lucide-react';
@@ -119,7 +118,6 @@ function AppContent() {
           <main className="flex-1 p-3 md:p-8 max-w-7xl mx-auto w-full space-y-4 md:space-y-6 overflow-y-auto">
             <section><TickTape /></section>
             <section><TotalPnlBar /></section>
-            <section><PayoutChecklistBar /></section>
             <section><OverUnderBar /></section>
             <RobotView />
           </main>

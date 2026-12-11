@@ -160,6 +160,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   const pendingSettlementTickRef = useRef<Tick | null>(null);
   const pendingSettlementTimerRef = useRef<NodeJS.Timeout | null>(null);
   const lastWsBalanceAtRef = useRef<number>(0);
+  const backendSyncedSignaturesRef = useRef<Set<string>>(new Set());
 
   const RECOVERY_SNAPSHOT_KEY = 'deriv_recovery_snapshot';
   const TRADE_HISTORY_STORAGE_KEY = 'deriv_trade_history';
@@ -489,6 +490,73 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const syncChecklistToBackend = useCallback((payload: {
+    symbol: string;
+    contractType: string;
+    barrier?: number;
+    stake: number;
+    profit?: number;
+    totalPayout?: number;
+    appProfit?: number;
+    contractId?: string | number;
+    source: PayoutChecklistSource;
+  }) => {
+    if (typeof window === 'undefined' || isUnloadingRef.current || isSessionResettingRef.current) return;
+    if (payload.source === 'deriv_proposal') return;
+
+    const sig = `${payload.symbol}:${payload.contractType}:${payload.barrier ?? 'none'}:${payload.contractId ?? 'na'}:${payload.profit ?? 'na'}:${payload.totalPayout ?? 'na'}:${payload.appProfit ?? 'na'}:${payload.source}`;
+    if (backendSyncedSignaturesRef.current.has(sig)) return;
+    backendSyncedSignaturesRef.current.add(sig);
+    if (backendSyncedSignaturesRef.current.size > 300) {
+      backendSyncedSignaturesRef.current.clear();
+    }
+
+    const sessionToken = getSessionToken();
+    fetch('/api/deriv/payout-checklist', {
+      method: 'POST',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+      },
+      body: JSON.stringify({
+        action: 'record',
+        symbol: payload.symbol,
+        contract_type: payload.contractType,
+        barrier: payload.barrier,
+        stake: payload.stake,
+        profit: payload.profit,
+        total_payout: payload.totalPayout,
+        app_profit: payload.appProfit,
+        contract_id: payload.contractId,
+        source: payload.source,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data?.ok || !data.entry) return;
+        const serverEntry = data.entry as PayoutChecklistEntry;
+        if (serverEntry.key && Number.isFinite(serverEntry.payoutRatio) && serverEntry.payoutRatio > 0.01) {
+          const nextMap = { ...payoutChecklistRef.current, [serverEntry.key]: serverEntry };
+          payoutChecklistRef.current = nextMap;
+          setPayoutChecklist(nextMap);
+          try {
+            localStorage.setItem(PAYOUT_CHECKLIST_STORAGE_KEY, JSON.stringify(nextMap));
+          } catch {}
+          syncDynamicPayoutIndicators(
+            serverEntry.symbol,
+            serverEntry.contractType,
+            serverEntry.barrier,
+            serverEntry.payoutRatio
+          );
+        }
+      })
+      .catch(() => {
+        // Non-fatal background sync
+      });
+  }, [getSessionToken, syncDynamicPayoutIndicators]);
+
   const upsertPayoutChecklistEntry = useCallback((params: {
     symbol: string;
     contractType: string;
@@ -575,7 +643,20 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
 
     persistPayoutChecklist({ ...payoutChecklistRef.current, [key]: nextEntry });
     syncDynamicPayoutIndicators(params.symbol, normalizedContract, params.barrier, ratio);
-  }, [persistPayoutChecklist, syncDynamicPayoutIndicators]);
+    if (isVerifiedSource) {
+      syncChecklistToBackend({
+        symbol: params.symbol,
+        contractType: normalizedContract,
+        barrier: params.barrier,
+        stake: params.stake,
+        profit: params.source === 'deriv_settlement' ? params.settlementProfit : undefined,
+        totalPayout: params.settlementPayout,
+        appProfit: params.lastAppProfit,
+        contractId: params.lastContractId,
+        source: params.source,
+      });
+    }
+  }, [persistPayoutChecklist, syncDynamicPayoutIndicators, syncChecklistToBackend]);
 
   const reconcileTradeWithDeriv = useCallback((contractId: string, derivData: {
     won: boolean;
@@ -2079,6 +2160,43 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           : Math.round((stake + Number.EPSILON) * 100) / 100;
         const contractType = `DIGIT${params.type.toUpperCase()}`;
         const tradeId = `trade-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+        const backendRatio = Number(result.data.checklist_payout_ratio);
+        const resolvedPayoutRatio =
+          Number.isFinite(backendRatio) && backendRatio > 0.01 ? backendRatio : payoutRatio;
+
+        if (Number.isFinite(backendRatio) && backendRatio > 0.01) {
+          syncDynamicPayoutIndicators(selectedSymbol, contractType, params.barrier, backendRatio);
+          const yieldKey = getContractYieldKey(contractType, params.barrier);
+          const checklistKey = `${selectedSymbol}_${yieldKey}`;
+          const existingEntry = payoutChecklistRef.current[checklistKey];
+          const roundedRatio = Math.round(backendRatio * 10000) / 10000;
+          if (!existingEntry || existingEntry.source === 'deriv_proposal') {
+            const txPayout = Number(result.data.payout);
+            const expectedNet = Math.round(actualStake * roundedRatio * 100) / 100;
+            const totalPayout = Number.isFinite(txPayout) && txPayout > actualStake ? txPayout : actualStake + expectedNet;
+            persistPayoutChecklist({
+              ...payoutChecklistRef.current,
+              [checklistKey]: {
+                key: checklistKey,
+                symbol: selectedSymbol,
+                contractType,
+                barrier: params.barrier,
+                label: formatContractLabel(contractType, params.barrier),
+                lastStake: actualStake,
+                lastSettlementProfit: expectedNet,
+                lastSettlementPayout: Math.round(totalPayout * 100) / 100,
+                payoutRatio: roundedRatio,
+                payoutPercent: Math.round(roundedRatio * 10000) / 100,
+                source: 'deriv_contract',
+                verified: true,
+                verifiedTradesCount: existingEntry?.verifiedTradesCount ? Math.max(1, existingEntry.verifiedTradesCount) : 1,
+                lastContractId: cid ?? existingEntry?.lastContractId,
+                settlementSynced: true,
+                updatedAt: Date.now(),
+              },
+            });
+          }
+        }
 
         if (cid !== undefined && cid !== null) {
           const cidStr = String(cid);
@@ -2118,9 +2236,9 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           entry_tick: currentTicks[0]?.quote || 0,
           barrier: params.barrier,
           martingale_level: activeMtgLevel,
-          dynamic_payout: Number((actualStake * (1 + payoutRatio)).toFixed(4)),
+          dynamic_payout: Number((actualStake * (1 + resolvedPayoutRatio)).toFixed(4)),
           contract_id: cid,
-          payoutRatioUsed: payoutRatio,
+          payoutRatioUsed: resolvedPayoutRatio,
         };
         historyRef.current = [newItem, ...historyRef.current];
         setHistory(prev => [newItem, ...prev]);
@@ -2647,6 +2765,33 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             }
 
             if (hasToken) {
+              // Silently hydrate backend payout checklist in background
+              const sessionTokenForChecklist = getSessionToken();
+              fetch('/api/deriv/payout-checklist', {
+                cache: 'no-store',
+                credentials: 'same-origin',
+                headers: sessionTokenForChecklist ? { Authorization: `Bearer ${sessionTokenForChecklist}` } : {},
+              })
+                .then((res) => (res.ok ? res.json() : null))
+                .then((data) => {
+                  if (!isMounted || !data?.ok || !data.checklist) return;
+                  const mergedChecklist = { ...payoutChecklistRef.current };
+                  const mergedYields = { ...contractYieldsRef.current };
+                  Object.entries(data.checklist as Record<string, PayoutChecklistEntry>).forEach(([k, entry]) => {
+                    if (!entry || !Number.isFinite(entry.payoutRatio) || entry.payoutRatio <= 0.01) return;
+                    const existing = mergedChecklist[k];
+                    if (!existing || entry.verified || entry.updatedAt > existing.updatedAt) {
+                      mergedChecklist[k] = entry;
+                      mergedYields[k] = entry.payoutRatio;
+                    }
+                  });
+                  payoutChecklistRef.current = mergedChecklist;
+                  setPayoutChecklist(mergedChecklist);
+                  contractYieldsRef.current = mergedYields;
+                  setContractYields(mergedYields);
+                })
+                .catch(() => {});
+
               setAuthState(parsedAuth);
               const activeAcc = parsedAuth.accounts[parsedAuth.activeAccountIndex] || parsedAuth.accounts[0];
               if (activeAcc) {
@@ -3276,62 +3421,6 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     });
   }, [magicSignal, isConnected, isMonitoring, activeRobotId, isAutoTrading, currentTicks, strategyParams.overBarrier, strategyParams.underBarrier, placeTrade]);
 
-  const setManualPayoutPercent = useCallback((key: string, percent: number) => {
-    const existing = payoutChecklistRef.current[key];
-    if (!existing) return;
-    if (!Number.isFinite(percent) || percent <= 1 || percent > 1500) return;
-
-    const ratio = Math.round((percent / 100) * 10000) / 10000;
-    const baseStake = existing.lastStake > 0
-      ? existing.lastStake
-      : Math.max(0.35, parseFloat(settingsRef.current.stake || '0.35') || 0.35);
-    const expectedNet = Math.round(baseStake * ratio * 100) / 100;
-
-    upsertPayoutChecklistEntry({
-      symbol: existing.symbol,
-      contractType: existing.contractType,
-      barrier: existing.barrier,
-      stake: baseStake,
-      settlementProfit: expectedNet,
-      settlementPayout: Math.round((baseStake + expectedNet) * 100) / 100,
-      payoutRatio: ratio,
-      source: 'manual',
-      settlementSynced: true,
-    });
-  }, [upsertPayoutChecklistEntry]);
-
-  const resetPayoutChecklistEntry = useCallback((key: string) => {
-    const nextMap = { ...payoutChecklistRef.current };
-    const removed = nextMap[key];
-    delete nextMap[key];
-    persistPayoutChecklist(nextMap);
-
-    const nextYields = { ...contractYieldsRef.current };
-    delete nextYields[key];
-    contractYieldsRef.current = nextYields;
-    setContractYields(nextYields);
-
-    if (removed) {
-      delete proposalSentAtRef.current[key];
-      fetchProposal(removed.contractType, removed.barrier);
-    }
-  }, [persistPayoutChecklist, fetchProposal]);
-
-  const clearPayoutChecklist = useCallback(() => {
-    payoutChecklistRef.current = {};
-    setPayoutChecklist({});
-    contractYieldsRef.current = {};
-    setContractYields({});
-    proposalSentAtRef.current = {};
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem(PAYOUT_CHECKLIST_STORAGE_KEY);
-    }
-    toast({
-      title: 'Payout Checklist Cleared',
-      description: 'Saved Deriv contract payout records have been reset.',
-    });
-  }, []);
-
   const syncDerivSettlements = useCallback(() => {
     if (ws.current && ws.current.readyState === WebSocket.OPEN) {
       try {
@@ -3546,9 +3635,6 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         });
       },
       payoutChecklist,
-      setManualPayoutPercent,
-      resetPayoutChecklistEntry,
-      clearPayoutChecklist,
       syncDerivSettlements,
     }}>
       {children}
