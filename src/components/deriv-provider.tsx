@@ -4,7 +4,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import type { MarketSymbol, Tick, AuthState, TradeHistoryItem, StrategyType, StrategyParams, ExecutionSettings, BalanceOverride, RobotId, DerivContextType, SessionProtocolSettings, TotalPnlState, HistoricalAnalysisResult, SavedToken, DiscoveredPattern, PayoutChecklistEntry, PayoutChecklistSource } from '@/lib/deriv-types';
 import { getDigit, getMarketPrecision, settleSimulatedTrade, calculateSimulationProfit, TARGET_NET_YIELDS, calcPayoutRatioFromSettlement, formatContractLabel } from '@/lib/simulation-engine';
-import { DEFAULT_RATIO_RECOVERY_STATE, type RatioRecoveryState, calcAutoMartingaleLoss, getAutoMartingaleNextStake, getContractYieldKey, getRatioRecoveryNextStake, stepRatioRecoveryState } from '@/lib/ratio-recovery';
+import { DEFAULT_RATIO_RECOVERY_STATE, type RatioRecoveryState, calcAutoMartingaleLoss, calcMaxConsecutiveLosses, getAutoMartingaleNextStake, getContractYieldKey, getRatioRecoveryNextStake, stepRatioRecoveryState } from '@/lib/ratio-recovery';
 import { analyzeMagicBox } from '@/lib/magic-box-engine';
 import { toast } from "@/hooks/use-toast";
 
@@ -36,6 +36,12 @@ const DEFAULT_TOTAL_PNL_STATE: TotalPnlState = {
   sessionCount: 0,
   tpHits: 0,
   slHits: 0,
+  maxConsecutive: 0,
+  targetAmount: '',
+  resetDurationMinutes: '5',
+  resetEndsAt: null,
+  resumeMonitoring: false,
+  resumeMonitoringDex: false,
 };
 
 export function DerivProvider({ children }: { children: React.ReactNode }) {
@@ -734,6 +740,23 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       historyRef.current = nextHistory;
       setHistory(nextHistory);
 
+      if (totalPnlStateRef.current.isEnabled) {
+        const liveMaxConsec = calcMaxConsecutiveLosses(nextHistory);
+        if (liveMaxConsec > totalPnlStateRef.current.maxConsecutive) {
+          const updatedPnl: TotalPnlState = {
+            ...totalPnlStateRef.current,
+            maxConsecutive: liveMaxConsec,
+          };
+          totalPnlStateRef.current = updatedPnl;
+          setTotalPnlState(updatedPnl);
+          if (typeof window !== 'undefined' && !isSessionResettingRef.current) {
+            try {
+              localStorage.setItem(TOTAL_PNL_STORAGE_KEY, JSON.stringify(updatedPnl));
+            } catch {}
+          }
+        }
+      }
+
       // Only adjust local balance if a fresh WebSocket balance push hasn't arrived in the last 3s
       if (Math.abs(profitDiff) > 0.005 && Date.now() - lastWsBalanceAtRef.current > 3000) {
         const adjusted = Math.round(((balanceRef.current || 0) + profitDiff + Number.EPSILON) * 100) / 100;
@@ -834,6 +857,129 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     totalPnlStateRef.current = totalPnlState;
   }, [totalPnlState]);
+
+  const completeTotalPnlResetCooldown = useCallback((resumeTrading: boolean = true) => {
+    const prev = totalPnlStateRef.current;
+    if (!prev.resetEndsAt && !prev.resumeMonitoring && !prev.resumeMonitoringDex) return;
+
+    const cleared: TotalPnlState = {
+      ...prev,
+      totalPnl: 0,
+      sessionCount: 0,
+      tpHits: 0,
+      slHits: 0,
+      maxConsecutive: 0,
+      resetEndsAt: null,
+      resumeMonitoring: false,
+      resumeMonitoringDex: false,
+    };
+    totalPnlStateRef.current = cleared;
+    setTotalPnlState(cleared);
+
+    const nextProto: SessionProtocolSettings = {
+      ...sessionProtocolRef.current,
+      cumulativeProfit: 0,
+      cumulativeLoss: 0,
+      sessionCount: 0,
+    };
+    sessionProtocolRef.current = nextProto;
+    setSessionProtocol(nextProto);
+
+    historyRef.current = [];
+    setHistory([]);
+    currentMartingaleLevelRef.current = 0;
+    setCurrentMartingaleLevel(0);
+    consecutiveRealLossesRef.current = 0;
+    setConsecutiveRealLosses(0);
+    isVirtualShiftedRef.current = false;
+    setIsVirtualShifted(false);
+    consecutiveVirtualLossesRef.current = 0;
+    setConsecutiveVirtualLosses(0);
+    isHuntingInRealRef.current = false;
+    setIsHuntingInReal(false);
+    isHunterActiveRef.current = false;
+    setIsHunterActive(false);
+    isLastTradeHunterRef.current = false;
+    lastHunterTradeRef.current = null;
+    lastHunterMatchTargetsRef.current = [];
+    dexHunterCountRef.current = 0;
+    setDexHunterCount(0);
+    ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
+    setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
+    pendingTradesRef.current = [];
+    setIsAutoTrading(false);
+    lastDexEpochRef.current = null;
+    lastDigitMatchEpochRef.current = null;
+    lastAiTradeEpochRef.current = null;
+    lastMagicBoxEpochRef.current = null;
+
+    const shouldResumeMonitoring = resumeTrading && prev.isEnabled && prev.resumeMonitoring && authStateRef.current.isLoggedIn;
+    const shouldResumeDex = resumeTrading && prev.isEnabled && prev.resumeMonitoringDex && authStateRef.current.isLoggedIn;
+    const resuming = shouldResumeMonitoring || shouldResumeDex;
+
+    const freshTimer = resuming
+      ? { accumulatedMs: 0, startedAt: Date.now() }
+      : { accumulatedMs: 0, startedAt: null };
+    tradeTimerRef.current = freshTimer;
+    setTradeTimer(freshTimer);
+
+    if (typeof window !== 'undefined') {
+      try {
+        if (cleared.isEnabled) {
+          localStorage.setItem(TOTAL_PNL_STORAGE_KEY, JSON.stringify(cleared));
+        } else {
+          localStorage.removeItem(TOTAL_PNL_STORAGE_KEY);
+        }
+        localStorage.setItem('deriv_protocol', JSON.stringify(nextProto));
+        localStorage.removeItem(TRADE_HISTORY_STORAGE_KEY);
+        localStorage.removeItem(RATIO_RECOVERY_STATE_KEY);
+        if (resuming) {
+          localStorage.setItem(TRADE_TIMER_STORAGE_KEY, JSON.stringify(freshTimer));
+        } else {
+          localStorage.removeItem(TRADE_TIMER_STORAGE_KEY);
+        }
+      } catch (err) {
+        console.error('Failed to persist completed Total PnL cooldown reset:', err);
+      }
+    }
+
+    if (shouldResumeMonitoring) {
+      isMonitoringRef.current = true;
+      setIsMonitoring(true);
+    }
+    if (shouldResumeDex) {
+      isMonitoringDexRef.current = true;
+      setIsMonitoringDex(true);
+    }
+
+    if (resuming) {
+      toast({
+        title: 'Reset Countdown Complete',
+        description: 'Total PnL reset to $0.00. Resuming market trading with your saved settings.',
+      });
+    } else {
+      toast({
+        title: 'Total PnL Reset Complete',
+        description: 'Total PnL and max consecutive count have been reset to zero.',
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isInitializing || totalPnlState.resetEndsAt === null) return;
+    if (Date.now() >= totalPnlState.resetEndsAt) {
+      completeTotalPnlResetCooldown(true);
+      return;
+    }
+    const interval = setInterval(() => {
+      const endsAt = totalPnlStateRef.current.resetEndsAt;
+      if (endsAt !== null && Date.now() >= endsAt) {
+        clearInterval(interval);
+        completeTotalPnlResetCooldown(true);
+      }
+    }, 500);
+    return () => clearInterval(interval);
+  }, [totalPnlState.resetEndsAt, isInitializing, completeTotalPnlResetCooldown]);
 
   useEffect(() => {
     sessionProtocolRef.current = sessionProtocol;
@@ -957,6 +1103,25 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       const update = results.find(r => r.id === t.id);
       return update ? { ...t, ...update } : t;
     }));
+
+    const sessionMaxConsecutive = calcMaxConsecutiveLosses(settledHistory);
+    if (
+      totalPnlStateRef.current.isEnabled &&
+      pendingTrades.some(t => !t.is_virtual_trade) &&
+      sessionMaxConsecutive > totalPnlStateRef.current.maxConsecutive
+    ) {
+      const updatedMaxPnl: TotalPnlState = {
+        ...totalPnlStateRef.current,
+        maxConsecutive: sessionMaxConsecutive,
+      };
+      totalPnlStateRef.current = updatedMaxPnl;
+      setTotalPnlState(updatedMaxPnl);
+      if (typeof window !== 'undefined' && !isSessionResettingRef.current) {
+        try {
+          localStorage.setItem(TOTAL_PNL_STORAGE_KEY, JSON.stringify(updatedMaxPnl));
+        } catch {}
+      }
+    }
 
     const isDex = activeRobotIdRef.current === 'calculation_dex';
     const parsedMaxM = parseInt(settingsRef.current.maxMartingale || '0', 10);
@@ -1090,6 +1255,121 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
       const hitTp = tp > 0 && sessionNet >= tp;
       const hitSl = !hitTp && sl > 0 && sessionNet <= -sl;
 
+      const roundedSessionNet = Math.round((sessionNet + Number.EPSILON) * 1000) / 1000;
+      const prevPnlSnapshot = totalPnlStateRef.current;
+      const targetNum = parseFloat(prevPnlSnapshot.targetAmount || '0');
+      const projectedTotalPnl = Math.round((prevPnlSnapshot.totalPnl + roundedSessionNet + Number.EPSILON) * 1000) / 1000;
+      const hitTotalPnlTarget =
+        prevPnlSnapshot.isEnabled &&
+        !prevPnlSnapshot.resetEndsAt &&
+        Number.isFinite(targetNum) &&
+        targetNum > 0 &&
+        projectedTotalPnl >= targetNum;
+
+      if (hitTotalPnlTarget) {
+        activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
+        activeTradeControllersRef.current.clear();
+
+        const keepMonitoring = isMonitoringRef.current;
+        const keepMonitoringDex = isMonitoringDexRef.current;
+        const durationMinutes = Math.max(1, parseFloat(prevPnlSnapshot.resetDurationMinutes || '5') || 5);
+        const resetEndsAt = Date.now() + Math.round(durationMinutes * 60 * 1000);
+
+        isMonitoringRef.current = false;
+        isMonitoringDexRef.current = false;
+        setIsMonitoring(false);
+        setIsMonitoringDex(false);
+        isHunterActiveRef.current = false;
+        setIsHunterActive(false);
+        isLastTradeHunterRef.current = false;
+        lastHunterTradeRef.current = null;
+        lastHunterMatchTargetsRef.current = [];
+        dexHunterCountRef.current = 0;
+        setDexHunterCount(0);
+        currentMartingaleLevelRef.current = 0;
+        setCurrentMartingaleLevel(0);
+        consecutiveRealLossesRef.current = 0;
+        setConsecutiveRealLosses(0);
+        isVirtualShiftedRef.current = false;
+        setIsVirtualShifted(false);
+        consecutiveVirtualLossesRef.current = 0;
+        setConsecutiveVirtualLosses(0);
+        isHuntingInRealRef.current = false;
+        setIsHuntingInReal(false);
+        ratioRecoveryStateRef.current = { ...DEFAULT_RATIO_RECOVERY_STATE };
+        setRatioRecoveryState(DEFAULT_RATIO_RECOVERY_STATE);
+        historyRef.current = [];
+        setHistory([]);
+        pendingTradesRef.current = [];
+        setIsAutoTrading(false);
+
+        const idleTimer = { accumulatedMs: 0, startedAt: null };
+        tradeTimerRef.current = idleTimer;
+        setTradeTimer(idleTimer);
+
+        const currentAuth = authStateRef.current;
+        const updatedAccounts = currentAuth.accounts.map((acc, idx) =>
+          idx === currentAuth.activeAccountIndex ? { ...acc, balance: newBalance } : acc
+        );
+        const updatedAuth: AuthState = {
+          ...currentAuth,
+          accounts: updatedAccounts,
+          balance: newBalance,
+        };
+        setAuthState(updatedAuth);
+
+        const nextTotalPnl: TotalPnlState = {
+          ...prevPnlSnapshot,
+          isEnabled: true,
+          totalPnl: projectedTotalPnl,
+          sessionCount: prevPnlSnapshot.sessionCount + 1,
+          tpHits: prevPnlSnapshot.tpHits + (hitSl ? 0 : 1),
+          slHits: prevPnlSnapshot.slHits + (hitSl ? 1 : 0),
+          maxConsecutive: Math.max(prevPnlSnapshot.maxConsecutive, sessionMaxConsecutive),
+          resetEndsAt,
+          resumeMonitoring: keepMonitoring,
+          resumeMonitoringDex: keepMonitoringDex,
+        };
+        totalPnlStateRef.current = nextTotalPnl;
+        setTotalPnlState(nextTotalPnl);
+
+        const prevProto = sessionProtocolRef.current;
+        const nextProto: SessionProtocolSettings = {
+          ...prevProto,
+          cumulativeProfit: !hitSl
+            ? Math.round(((prevProto.cumulativeProfit || 0) + Math.max(0, roundedSessionNet) + Number.EPSILON) * 1000) / 1000
+            : prevProto.cumulativeProfit || 0,
+          cumulativeLoss: hitSl
+            ? Math.round(((prevProto.cumulativeLoss || 0) + Math.abs(Math.min(0, roundedSessionNet)) + Number.EPSILON) * 1000) / 1000
+            : prevProto.cumulativeLoss || 0,
+          sessionCount: nextTotalPnl.sessionCount,
+        };
+        sessionProtocolRef.current = nextProto;
+        setSessionProtocol(nextProto);
+
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(TOTAL_PNL_STORAGE_KEY, JSON.stringify(nextTotalPnl));
+            localStorage.setItem('deriv_protocol', JSON.stringify(nextProto));
+            localStorage.setItem('deriv_auth', JSON.stringify(updatedAuth));
+            localStorage.removeItem(TRADE_HISTORY_STORAGE_KEY);
+            localStorage.removeItem(RATIO_RECOVERY_STATE_KEY);
+            localStorage.removeItem(TRADE_TIMER_STORAGE_KEY);
+          } catch (storageErr) {
+            console.error('Failed to persist Total PnL cooldown state:', storageErr);
+          }
+        }
+
+        const durationLabel = durationMinutes >= 60
+          ? `${durationMinutes / 60} ${durationMinutes === 60 ? 'hour' : 'hours'}`
+          : `${durationMinutes} ${durationMinutes === 1 ? 'min' : 'mins'}`;
+        toast({
+          title: 'Total PnL Target Reached · Reset Mode',
+          description: `Total PnL reached +$${projectedTotalPnl.toFixed(2)} (target $${targetNum.toFixed(2)}). Pausing for ${durationLabel} before resetting and resuming trading.`,
+        });
+        return;
+      }
+
       if (hitTp || hitSl) {
         if (!totalPnlStateRef.current.isEnabled) {
           activeTradeControllersRef.current.forEach((ctrl) => ctrl.abort());
@@ -1155,14 +1435,18 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           ws.current = null;
         }
 
-        const roundedSessionNet = Math.round((sessionNet + Number.EPSILON) * 1000) / 1000;
         const prevPnl = totalPnlStateRef.current;
         const nextTotalPnl: TotalPnlState = {
+          ...prevPnl,
           isEnabled: true,
-          totalPnl: Math.round((prevPnl.totalPnl + roundedSessionNet + Number.EPSILON) * 1000) / 1000,
+          totalPnl: projectedTotalPnl,
           sessionCount: prevPnl.sessionCount + 1,
           tpHits: prevPnl.tpHits + (hitTp ? 1 : 0),
           slHits: prevPnl.slHits + (hitSl ? 1 : 0),
+          maxConsecutive: Math.max(prevPnl.maxConsecutive, sessionMaxConsecutive),
+          resetEndsAt: null,
+          resumeMonitoring: false,
+          resumeMonitoringDex: false,
         };
         totalPnlStateRef.current = nextTotalPnl;
         setTotalPnlState(nextTotalPnl);
@@ -2126,9 +2410,40 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
     };
 
     try {
+      const parseTradeResponse = async (response: Response) => {
+        const rawText = await response.text();
+        if (!rawText || !rawText.trim()) {
+          return { parsed: null as any, rawText: '' };
+        }
+        try {
+          return { parsed: JSON.parse(rawText), rawText };
+        } catch {
+          return { parsed: null as any, rawText };
+        }
+      };
+
       let res: Response;
+      let parsedBody: any = null;
+      let rawBodyText = '';
+
       try {
         res = await executeTradeFetch();
+        if (res.status !== 401) {
+          const firstParse = await parseTradeResponse(res);
+          parsedBody = firstParse.parsed;
+          rawBodyText = firstParse.rawText;
+          // Retry once if server returned transient empty/non-JSON response (e.g. during reload/proxy glitch)
+          if (!parsedBody && !isUnloadingRef.current) {
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            if (isUnloadingRef.current) return null;
+            res = await executeTradeFetch();
+            if (res.status !== 401) {
+              const retryParse = await parseTradeResponse(res);
+              parsedBody = retryParse.parsed;
+              rawBodyText = retryParse.rawText;
+            }
+          }
+        }
       } catch (firstErr: any) {
         if (isUnloadingRef.current || firstErr?.name === 'AbortError') {
           return null;
@@ -2137,6 +2452,11 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         await new Promise((resolve) => setTimeout(resolve, 350));
         if (isUnloadingRef.current) return null;
         res = await executeTradeFetch();
+        if (res.status !== 401) {
+          const retryParse = await parseTradeResponse(res);
+          parsedBody = retryParse.parsed;
+          rawBodyText = retryParse.rawText;
+        }
       }
 
       if (res.status === 401) {
@@ -2151,8 +2471,13 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
 
-      const result = await res.json().catch(() => ({ ok: false, error: res.statusText || `HTTP ${res.status}` }));
-      if (result.ok) {
+      const result = parsedBody || {
+        ok: false,
+        error: rawBodyText
+          ? `Unexpected broker response (HTTP ${res.status})`
+          : `Empty broker response (HTTP ${res.status}). Please retry.`,
+      };
+      if (result.ok && result.data) {
         const cid = result.data.contract_id;
         const actualBuyPrice = Number(result.data.buy_price);
         const actualStake = Number.isFinite(actualBuyPrice) && actualBuyPrice > 0
@@ -2495,18 +2820,33 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         }
 
         // Always restore Total PnL & session count unless explicitly reset by the user
+        let cooldownRestoredState: TotalPnlState | null = null;
         try {
           const rawTotalPnl = localStorage.getItem(TOTAL_PNL_STORAGE_KEY);
           if (rawTotalPnl) {
             const parsedPnl = JSON.parse(rawTotalPnl);
             if (parsedPnl && typeof parsedPnl === 'object') {
+              const rawEndsAt =
+                typeof parsedPnl.resetEndsAt === 'number' && Number.isFinite(parsedPnl.resetEndsAt)
+                  ? parsedPnl.resetEndsAt
+                  : null;
               const restoredPnl: TotalPnlState = {
                 isEnabled: typeof parsedPnl.isEnabled === 'boolean' ? parsedPnl.isEnabled : false,
                 totalPnl: Number.isFinite(Number(parsedPnl.totalPnl)) ? Number(parsedPnl.totalPnl) : 0,
                 sessionCount: Math.max(0, Math.floor(Number(parsedPnl.sessionCount) || 0)),
                 tpHits: Math.max(0, Math.floor(Number(parsedPnl.tpHits) || 0)),
                 slHits: Math.max(0, Math.floor(Number(parsedPnl.slHits) || 0)),
+                maxConsecutive: Math.max(0, Math.floor(Number(parsedPnl.maxConsecutive) || 0)),
+                targetAmount: typeof parsedPnl.targetAmount === 'string' ? parsedPnl.targetAmount : '',
+                resetDurationMinutes:
+                  typeof parsedPnl.resetDurationMinutes === 'string' && parsedPnl.resetDurationMinutes
+                    ? parsedPnl.resetDurationMinutes
+                    : '5',
+                resetEndsAt: rawEndsAt,
+                resumeMonitoring: Boolean(parsedPnl.resumeMonitoring),
+                resumeMonitoringDex: Boolean(parsedPnl.resumeMonitoringDex),
               };
+              cooldownRestoredState = restoredPnl;
               totalPnlStateRef.current = restoredPnl;
               setTotalPnlState(restoredPnl);
             }
@@ -2666,13 +3006,18 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
             setIsHuntingInReal(activeSnapshot.isHuntingInReal);
             isHuntingInRealRef.current = activeSnapshot.isHuntingInReal;
           }
-          if (typeof activeSnapshot.isMonitoring === 'boolean') {
-            setIsMonitoring(activeSnapshot.isMonitoring);
-            isMonitoringRef.current = activeSnapshot.isMonitoring;
-          }
-          if (typeof activeSnapshot.isMonitoringDex === 'boolean') {
-            setIsMonitoringDex(activeSnapshot.isMonitoringDex);
-            isMonitoringDexRef.current = activeSnapshot.isMonitoringDex;
+          const isCooldownActive = Boolean(
+            cooldownRestoredState?.resetEndsAt && Date.now() < cooldownRestoredState.resetEndsAt
+          );
+          if (!isCooldownActive) {
+            if (typeof activeSnapshot.isMonitoring === 'boolean') {
+              setIsMonitoring(activeSnapshot.isMonitoring);
+              isMonitoringRef.current = activeSnapshot.isMonitoring;
+            }
+            if (typeof activeSnapshot.isMonitoringDex === 'boolean') {
+              setIsMonitoringDex(activeSnapshot.isMonitoringDex);
+              isMonitoringDexRef.current = activeSnapshot.isMonitoringDex;
+            }
           }
         }
 
@@ -3595,6 +3940,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         const next: TotalPnlState = {
           ...totalPnlStateRef.current,
           isEnabled: enabled,
+          ...(enabled ? {} : { resetEndsAt: null, resumeMonitoring: false, resumeMonitoringDex: false }),
         };
         totalPnlStateRef.current = next;
         setTotalPnlState(next);
@@ -3606,10 +3952,28 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
           }
         }
       },
+      updateTotalPnlConfig: (config) => {
+        const next: TotalPnlState = {
+          ...totalPnlStateRef.current,
+          ...config,
+        };
+        totalPnlStateRef.current = next;
+        setTotalPnlState(next);
+        if (typeof window !== 'undefined' && !isSessionResettingRef.current) {
+          try {
+            localStorage.setItem(TOTAL_PNL_STORAGE_KEY, JSON.stringify(next));
+          } catch (err) {
+            console.error('Failed to persist Total PnL config:', err);
+          }
+        }
+      },
       resetTotalPnl: () => {
+        const prev = totalPnlStateRef.current;
         const cleared: TotalPnlState = {
           ...DEFAULT_TOTAL_PNL_STATE,
-          isEnabled: totalPnlStateRef.current.isEnabled,
+          isEnabled: prev.isEnabled,
+          targetAmount: prev.targetAmount,
+          resetDurationMinutes: prev.resetDurationMinutes,
         };
         totalPnlStateRef.current = cleared;
         setTotalPnlState(cleared);
@@ -3622,7 +3986,7 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         sessionProtocolRef.current = nextProto;
         setSessionProtocol(nextProto);
         if (typeof window !== 'undefined') {
-          if (cleared.isEnabled) {
+          if (cleared.isEnabled || cleared.targetAmount) {
             localStorage.setItem(TOTAL_PNL_STORAGE_KEY, JSON.stringify(cleared));
           } else {
             localStorage.removeItem(TOTAL_PNL_STORAGE_KEY);
@@ -3631,9 +3995,10 @@ export function DerivProvider({ children }: { children: React.ReactNode }) {
         }
         toast({
           title: 'Total PnL Reset',
-          description: 'Total PnL and session count have been reset to zero.',
+          description: 'Total PnL, session count, and max consecutive have been reset to zero.',
         });
       },
+      completeTotalPnlResetCooldown,
       payoutChecklist,
       syncDerivSettlements,
     }}>

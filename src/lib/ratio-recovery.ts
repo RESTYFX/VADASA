@@ -100,6 +100,36 @@ export function calcAutoMartingaleLoss(
 }
 
 /**
+ * Computes the maximum consecutive settled real/demo loss streak from a newest-first
+ * trade history array, ignoring virtual, open, and interrupted ('nil') trades.
+ */
+export function calcMaxConsecutiveLosses(
+  history: ReadonlyArray<{
+    is_virtual_trade?: boolean;
+    status: string;
+  }>
+): number {
+  let currentStreak = 0;
+  let maxStreak = 0;
+
+  for (let i = history.length - 1; i >= 0; i--) {
+    const item = history[i];
+    if (!item || item.is_virtual_trade) continue;
+    if (item.status === 'open' || item.status === 'nil') continue;
+    if (item.status === 'lost') {
+      currentStreak += 1;
+      if (currentStreak > maxStreak) {
+        maxStreak = currentStreak;
+      }
+    } else if (item.status === 'won') {
+      currentStreak = 0;
+    }
+  }
+
+  return maxStreak;
+}
+
+/**
  * Calculates the exact next trade stake for Auto Martingale using the selected
  * contract's payout ratio so that winning recovers 100% of the accumulated loss.
  */

@@ -107,14 +107,23 @@ async function saveBackendPayoutChecklist(map: Record<string, PayoutChecklistEnt
 }
 
 export function serializeChecklistCookie(map: Record<string, PayoutChecklistEntry>): string {
-  // Keep newest 24 verified/recent entries to stay comfortably inside HTTP cookie size limits
-  const trimmed = Object.entries(map)
-    .sort(([, a], [, b]) => {
-      if (a.verified !== b.verified) return a.verified ? -1 : 1;
-      return b.updatedAt - a.updatedAt;
-    })
-    .slice(0, 24);
-  return encodeURIComponent(JSON.stringify(Object.fromEntries(trimmed)));
+  // Keep newest verified/recent entries while staying comfortably inside 4KB browser/proxy cookie limits
+  const sorted = Object.entries(map).sort(([, a], [, b]) => {
+    if (a.verified !== b.verified) return a.verified ? -1 : 1;
+    return b.updatedAt - a.updatedAt;
+  });
+
+  const acc: Record<string, PayoutChecklistEntry> = {};
+  let encoded = encodeURIComponent('{}');
+  for (const [key, entry] of sorted) {
+    if (Object.keys(acc).length >= 16) break;
+    const candidate = { ...acc, [key]: entry };
+    const nextEncoded = encodeURIComponent(JSON.stringify(candidate));
+    if (nextEncoded.length > 3000) break;
+    acc[key] = entry;
+    encoded = nextEncoded;
+  }
+  return encoded;
 }
 
 export interface RecordSettlementInput {

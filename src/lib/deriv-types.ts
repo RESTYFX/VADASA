@@ -216,6 +216,12 @@ export interface TotalPnlState {
   sessionCount: number;
   tpHits: number;
   slHits: number;
+  maxConsecutive: number;
+  targetAmount: string;
+  resetDurationMinutes: string;
+  resetEndsAt: number | null;
+  resumeMonitoring: boolean;
+  resumeMonitoringDex: boolean;
 }
 
 export interface HistoricalAnalysisResult {
@@ -310,7 +316,9 @@ export interface DerivContextType {
   ratioRecoveryState: RatioRecoveryState;
   totalPnlState: TotalPnlState;
   setTotalPnlEnabled: (enabled: boolean) => void;
+  updateTotalPnlConfig: (config: Partial<Pick<TotalPnlState, 'targetAmount' | 'resetDurationMinutes'>>) => void;
   resetTotalPnl: () => void;
+  completeTotalPnlResetCooldown: (resumeTrading?: boolean) => void;
   payoutChecklist: Record<string, PayoutChecklistEntry>;
   syncDerivSettlements: () => void;
 }
